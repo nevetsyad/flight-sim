@@ -26,11 +26,15 @@
   <div class="lbl">IAS kts</div><div id="hIas">0</div>
   <div class="lbl">ALT ft</div><div id="hAlt">0</div>
   <div class="lbl">V/S fpm</div><div id="hVs">0</div>
+  <div class="lbl">FUEL gal</div><div id="hFuel">100%</div>
+  <div class="lbl">WIND</div><div id="hWind">0 kts</div>
 </div>
 <div class="panel" id="hudR">
   <div class="lbl">HDG</div><div id="hHdg">000</div>
   <div class="lbl">THR</div><div id="hThr">0%</div>
   <div class="lbl">CAM</div><div id="hCam">CHASE</div>
+  <div class="lbl">FLAPS</div><div id="hFlaps">UP</div>
+  <div class="lbl">GEAR</div><div id="hGear">DOWN</div>
 </div>
 <div class="panel" id="warn">STALL</div>
 <div class="panel" id="msg"></div>
@@ -40,8 +44,12 @@
   <b>&larr; / A</b> roll left &nbsp;&nbsp; <b>&rarr; / D</b> roll right<br>
   <b>Q / E</b> rudder left / right<br>
   <b>Shift / Ctrl</b> throttle up/down &nbsp;&nbsp; <b>Space</b> wheel brakes<br>
+  <b>F</b> flaps (off/land) &nbsp;&nbsp; <b>G</b> gear up/down<br>
   <b>C</b> camera &nbsp; <b>R</b> reset &nbsp; <b>P</b> pause &nbsp; <b>M</b> sound &nbsp; <b>H</b> hide help<br><br>
-  Takeoff: hold Shift for full throttle, pull back at ~75 kts. Mind the stall speed. Have fun! 💻
+  Takeoff: hold Shift for full throttle, pull back at ~75 kts. Mind the stall speed.<br>
+  Watch the wind — it affects takeoff and landing. Fuel burns with throttle; when dry, you're gliding.<br>
+  Gear down = more drag but needed for normal landings. Wheels-up landing? Only if it's *perfectly* gentle.<br>
+  Have fun! 💻
 </div>
 <div id="thrWrap"><div id="thrBar"></div></div>
 <div class="panel" id="err"></div>
@@ -162,6 +170,20 @@ scene.add(sun);
   });
 }
 
+// runway beacon — visible light at the airfield to find your way home
+{
+  const pole=new THREE.Mesh(new THREE.CylinderGeometry(.15,.2,9,8),
+    new THREE.MeshLambertMaterial({color:0x555c63}));
+  pole.position.set(RW.hw+8,4.5,RW.len-30);scene.add(pole);
+  const lamp=new THREE.Mesh(new THREE.SphereGeometry(.7,12,10),
+    new THREE.MeshBasicMaterial({color:0x33ff88}));
+  lamp.position.set(RW.hw+8,9.4,RW.len-30);scene.add(lamp);
+  const glow=new THREE.Sprite(new THREE.SpriteMaterial({color:0x33ff88,transparent:true,opacity:.5,depthWrite:false}));
+  glow.position.copy(lamp.position);glow.scale.setScalar(6);scene.add(glow);
+  // pulse the beacon in the render loop via userData hook (kept simple: animate in step)
+  scene.userData.beacon={lamp,glow};
+}
+
 // clouds
 {
   const cv=document.createElement('canvas');cv.width=cv.height=128;
@@ -181,6 +203,7 @@ scene.add(sun);
 
 // ---------------- aircraft model (nose points down -Z) ----------------
 const plane=new THREE.Group();
+const gearMeshes=[]; // tracked for retract animation
 {
   const white=new THREE.MeshLambertMaterial({color:0xf2f2f0});
   const red=new THREE.MeshLambertMaterial({color:0xc8342c});
@@ -202,8 +225,10 @@ const plane=new THREE.Group();
   for(const sx of[-1.25,1.25]){
     const w=new THREE.Mesh(wheelG,dark);w.rotation.z=Math.PI/2;w.position.set(sx,-.95,-.2);plane.add(w);
     const strut=new THREE.Mesh(new THREE.BoxGeometry(.08,.75,.08),dark);strut.position.set(sx,-.6,-.2);plane.add(strut);
+    gearMeshes.push({mesh:w,baseY:-.95});
   }
   const tw=new THREE.Mesh(wheelG,dark);tw.rotation.z=Math.PI/2;tw.scale.setScalar(.7);tw.position.set(0,-.8,2.3);plane.add(tw);
+  gearMeshes.push({mesh:tw,baseY:-.8});
 }
 const prop=new THREE.Group();
 {
@@ -228,12 +253,17 @@ const msgEl=$('msg');
 function msg(t){msgEl.textContent=t;msgEl.style.display=t?'block':'none';}
 
 // ---------------- state ----------------
-const STALL_V=31,GEAR=1.05;
+const STALL_V=31,GEAR=1.05,FUEL_MAX=250;
+const WIND={baseDir:Math.PI*0.25,baseSpeed:4,gustT:0}; // wind state declared early so reset() can touch it
 const S={pos:new THREE.Vector3(),vel:new THREE.Vector3(),quat:new THREE.Quaternion(),
-  omega:new THREE.Vector3(),throttle:0,onGround:true,crashed:false,pause:false,cam:0,muted:false};
+  omega:new THREE.Vector3(),throttle:0,onGround:true,crashed:false,pause:false,cam:0,muted:false,
+  fuel:FUEL_MAX,gearDown:true,flaps:'off',propBroken:false};
 function reset(){
   S.pos.set(0,GEAR,RW.len-45);S.vel.set(0,0,0);S.quat.identity();S.omega.set(0,0,0);
-  S.throttle=0;S.onGround=true;S.crashed=false;
+  S.throttle=0;S.onGround=true;S.crashed=false;S.fuel=FUEL_MAX;
+  S.gearDown=true;S.flaps='off';S.propBroken=false;S.warnedFuelOut=false;
+  WIND.gustT=0; // deterministic wind phase on reset
+  prop.visible=true; // reset restores broken blades visually too
   msg('');
 }
 function snapCam(){camera.position.copy(S.pos).add(new THREE.Vector3(0,3.4,12.5));camera.lookAt(S.pos);}
@@ -243,7 +273,7 @@ reset();snapCam();
 const keys={};
 const HANDLED=new Set(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space',
   'KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','KeyC','KeyR','KeyP','KeyM','KeyH',
-  'ShiftLeft','ShiftRight','ControlLeft','ControlRight']);
+  'KeyF','KeyG','ShiftLeft','ShiftRight','ControlLeft','ControlRight']);
 addEventListener('keydown',e=>{
   if(HANDLED.has(e.code))e.preventDefault(); // also stops Ctrl+R reload while using throttle
   keys[e.code]=true;initAudio();
@@ -252,9 +282,76 @@ addEventListener('keydown',e=>{
   if(e.code==='KeyP'){S.pause=!S.pause;msg(S.pause?'PAUSED — press P':'');}
   if(e.code==='KeyM'){S.muted=!S.muted;}
   if(e.code==='KeyH'){const h=$('help');h.style.display=h.style.display==='none'?'block':'none';}
+  if(e.code==='KeyF'){S.flaps=S.flaps==='off'?'land':'off';$('hFlaps').textContent=S.flaps.toUpperCase();}
+  if(e.code==='KeyG'){S.gearDown=!S.gearDown;$('hGear').textContent=S.gearDown?'DOWN':'UP';}
 });
 addEventListener('keyup',e=>keys[e.code]=false);
 
+// ---------------- touchdown FX: screech + dust ----------------
+function screech(){
+  if(!actx||S.muted)return;
+  try{
+    const buf=actx.createBuffer(1,actx.sampleRate*0.25,actx.sampleRate);
+    const d=buf.getChannelData(0);
+    for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.exp(-i/(actx.sampleRate*0.08));
+    const src=actx.createBufferSource();src.buffer=buf;
+    const bp=actx.createBiquadFilter();bp.type='bandpass';bp.frequency.value=2400;bp.Q.value=1.2;
+    const g=actx.createGain();g.gain.value=0.5;
+    src.connect(bp);bp.connect(g);g.connect(actx.destination);src.start();
+  }catch(e){}
+}
+const dustPool=[];
+function dustPuff(pos){
+  for(let i=0;i<14;i++){
+    const s=new THREE.Sprite(new THREE.SpriteMaterial({color:0xb9a87e,transparent:true,opacity:.55,depthWrite:false}));
+    s.position.copy(pos).add(new THREE.Vector3((Math.random()-.5)*2,0.3,(Math.random()-.5)*2));
+    s.scale.setScalar(1+Math.random()*1.5);
+    scene.add(s);dustPool.push({s,v:new THREE.Vector3((Math.random()-.5)*2,1+Math.random()*2,(Math.random()-.5)*2),life:1});
+  }
+}
+function updateDust(dt){
+  for(let i=dustPool.length-1;i>=0;i--){
+    const p=dustPool[i];p.life-=dt*1.4;
+    if(p.life<=0){scene.remove(p.s);dustPool.splice(i,1);continue;}
+    p.s.position.addScaledVector(p.v,dt);p.v.y-=2*dt;
+    p.s.material.opacity=0.55*p.life;
+  }
+}
+// ---------------- wheels-up sparks + broken prop ----------------
+const sparkPool=[];let debrisBlades=[];
+function spawnSparks(pos){
+  for(let i=0;i<60;i++){
+    const s=new THREE.Sprite(new THREE.SpriteMaterial({color:0xffcc55,transparent:true,opacity:1,depthWrite:false}));
+    s.position.copy(pos).add(new THREE.Vector3((Math.random()-.5)*4,-0.6,(Math.random()-.5)*5));
+    s.scale.setScalar(0.25+Math.random()*0.3);
+    scene.add(s);sparkPool.push({s,v:new THREE.Vector3((Math.random()-.5)*8,2+Math.random()*6,(Math.random()-.5)*8),life:1});
+  }
+  // propeller visually breaks: blades snap off and tumble away
+  const bladeMat=new THREE.MeshLambertMaterial({color:0x1c1e22});
+  for(let i=0;i<2;i++){
+    const b=new THREE.Mesh(new THREE.BoxGeometry(.14,2.5,.06),bladeMat);
+    b.position.copy(plane.localToWorld(new THREE.Vector3(0,i===0?1.25:-1.25,-3.45)));
+    b.quaternion.copy(plane.quaternion);
+    scene.add(b);
+    debrisBlades.push({m:b,v:new THREE.Vector3((Math.random()-.5)*6,4+Math.random()*4,(Math.random()-.5)*6),
+      rv:new THREE.Vector3(Math.random()*8,Math.random()*8,Math.random()*8),life:2.5});
+  }
+  prop.visible=false; // spinner stays on the cowl, blades gone
+}
+function updateSparks(dt){
+  for(let i=sparkPool.length-1;i>=0;i--){
+    const p=sparkPool[i];p.life-=dt*1.6;
+    if(p.life<=0){scene.remove(p.s);sparkPool.splice(i,1);continue;}
+    p.s.position.addScaledVector(p.v,dt);p.v.y-=9.8*dt;
+    p.s.material.opacity=p.life;
+  }
+  for(let i=debrisBlades.length-1;i>=0;i--){
+    const d=debrisBlades[i];d.life-=dt;
+    if(d.life<=0){scene.remove(d.m);debrisBlades.splice(i,1);continue;}
+    d.m.position.addScaledVector(d.v,dt);d.v.y-=9.8*dt;
+    d.m.rotation.x+=d.rv.x*dt;d.m.rotation.y+=d.rv.y*dt;d.m.rotation.z+=d.rv.z*dt;
+  }
+}
 // ---------------- engine audio ----------------
 let actx=null,osc=null,osc2=null,again=null;
 function initAudio(){
@@ -271,6 +368,14 @@ function initAudio(){
 }
 
 // ---------------- physics ----------------
+// wind: steady base + slow gusts via value noise (WIND declared in state section)
+function windAt(t){
+  const dirNoise=vnoise(t*0.02,7.3)*0.6-0.3; // slow direction wander ±~17°
+  const spdNoise=vnoise(t*0.05,3.1)*2-1;     // gusts ±2 m/s around base
+  const dir=WIND.baseDir+dirNoise;
+  const spd=Math.max(0,WIND.baseSpeed+spdNoise);
+  return new THREE.Vector3(Math.sin(dir)*spd,0,-Math.cos(dir)*spd);
+}
 function step(dt){
   if(S.crashed||S.pause)return;
   axes();
@@ -282,14 +387,18 @@ function step(dt){
   if(keys.ShiftLeft||keys.ShiftRight)S.throttle=Math.min(1,S.throttle+dt*.5);
   if(keys.ControlLeft||keys.ControlRight)S.throttle=Math.max(0,S.throttle-dt*.5);
 
-  const speed=S.vel.length();
-  vDir.copy(speed>0.5?S.vel.clone().divideScalar(speed):fwdV);
+  WIND.gustT+=dt;
+  const wind=windAt(WIND.gustT);
+  const airVel=S.vel.clone().sub(wind); // aerodynamic velocity = ground vel - wind
+  const speed=airVel.length();
+  vDir.copy(speed>0.5?airVel.clone().divideScalar(speed):fwdV);
 
   // signed angle of attack (nose above flight path => positive)
   const aoa=Math.atan2(-vDir.dot(upV),Math.max(0.05,vDir.dot(fwdV)));
   const eff=Math.min(1,Math.max(.12,speed/48)); // control effectiveness scales with airspeed
   const onRw=S.onGround&&Math.abs(S.pos.x)<=RW.hw+4;
-  const aoaMax=0.32; // beyond this the wing stalls
+  const aoaMax=S.flaps==='land'?0.38:0.32; // flaps raise the stall AoA
+  const stallV=S.flaps==='land'?STALL_V*0.8:STALL_V; // flaps lower stall speed
   const trim=Math.min(0.5,Math.max(0,(aoaMax-aoa)*4.2)); // stick-free trim: wing washes out past the balance AoA
   // attitude-hold: with no elevator input the airframe settles toward level flight
   const hold=onRw?0:Math.min(1,speed/60)*(-0.30*(fwdV.y+vDir.y)-1.8*S.omega.x);
@@ -300,17 +409,24 @@ function step(dt){
   const wAxis=fwdV.clone().cross(vDir).applyQuaternion(qInv)
     .multiplyScalar(0.35*Math.min(1,speed/60));
 
+  const flapLift=S.flaps==='land'?0.18:0;
+  const flapDrag=S.flaps==='land'?0.06:0;
+  const gearDrag=S.gearDown?0.018:0; // gear up = faster cruise
   // stall / mush
-  const mush=Math.min(1,Math.max(0,(STALL_V+4-speed)/12));
-  let CL=trim+aoa*4.2;
+  const mush=Math.min(1,Math.max(0,(stallV+4-speed)/12));
+  let CL=trim+aoa*4.2+flapLift;
   if(aoa>aoaMax)CL*=Math.max(.25,1-(aoa-aoaMax)*3.2);
   CL*=(1-mush*.55);
   CL=Math.max(-1.2,Math.min(1.6,CL));
 
   const q=0.5*1.225*speed*speed*0.04; // dynamic pressure * S/m
   const lift=q*CL;
-  const drag=q*(0.035+CL*CL*0.042);
-  const thrust=S.throttle*18*(S.onGround?1:Math.max(.35,1-speed/260));
+  const drag=q*(0.035+CL*CL*0.042+flapDrag+gearDrag);
+  // fuel burns with throttle; dry = engine quits (glide)
+  if(S.throttle>0.01&&S.fuel>0)S.fuel=Math.max(0,S.fuel-dt*(0.5+S.throttle*1.3));
+  if(S.fuel<=0&&!S.warnedFuelOut){S.warnedFuelOut=true;msg('⛽ FUEL OUT — gliding!');setTimeout(()=>{if(!S.crashed)msg('');},2500);}
+  const engineOut=S.fuel<=0||S.propBroken;
+  const thrust=engineOut?0:S.throttle*18*(S.onGround?1:Math.max(.35,1-speed/260));
   // ground effect: extra lift when close to the surface
   const ghNow=groundHeight(S.pos.x,S.pos.z);
   const hAbove=Math.max(0.1,S.pos.y-ghNow-GEAR);
@@ -323,8 +439,17 @@ function step(dt){
   const liftDir=new THREE.Vector3().crossVectors(rightV,vDir);
   if(liftDir.lengthSq()<0.04)liftDir.copy(upV);else liftDir.normalize();
   acc.addScaledVector(liftDir,lift*groundEffect);
-  acc.addScaledVector(vDir,-drag);
+  acc.addScaledVector(vDir,-drag); // drag acts opposite air-relative motion
   acc.addScaledVector(fwdV,thrust);
+  // wind pushes the airframe (light plane => noticeable drift)
+  acc.add(wind.clone().multiplyScalar(0.35));
+  // beacon pulse
+  if(scene.userData.beacon){
+    const b=scene.userData.beacon;
+    const pulse=0.5+0.5*Math.sin(WIND.gustT*3);
+    b.glow.material.opacity=0.25+pulse*0.4;
+    b.glow.scale.setScalar(5+pulse*3);
+  }
 
   S.vel.addScaledVector(acc,dt);
   S.pos.addScaledVector(S.vel,dt);
@@ -356,10 +481,25 @@ function step(dt){
     S.onGround=true;
     if(wasAir){
       const bank=Math.asin(Math.max(-1,Math.min(1,-rightV.y)));
+      const pitchAngle=Math.asin(Math.max(-1,Math.min(1,fwdV.y)));
+      // wheels-up landing: allowed ONLY if extremely gentle AND nearly level
+      const wheelsUp=!S.gearDown;
+      const gentleWheelsUp=wheelsUp&&impactV>-1.0&&Math.abs(bank)<0.12&&pitchAngle<0.15&&speed>8;
       if(impactV<-30||(Math.abs(bank)>0.55&&speed>12)||fwdV.y<-0.6){
         S.crashed=true;msg('💥 CRASHED — press R to reset');
+      }else if(wheelsUp&&!gentleWheelsUp){
+        S.crashed=true;msg('💥 CRASHED (gear up) — press R to reset');
+      }else if(gentleWheelsUp){
+        // perfect belly landing: sparks, prop snaps, no more takeoff
+        S.propBroken=true;
+        spawnSparks(S.pos.clone());
+        msg('✨ BELLY LANDING — PROP BROKEN, no more takeoff');
+        setTimeout(()=>{if(!S.crashed)msg('');},3000);
       }else if(impactV<-4){
         msg('Rough landing!');setTimeout(()=>{if(!S.crashed)msg('');},1800);
+        screech();dustPuff(S.pos.clone());
+      }else{
+        screech();dustPuff(S.pos.clone()); // normal touchdown feel
       }
     }
   }else if(S.pos.y>gh+GEAR+0.5){
@@ -386,9 +526,25 @@ function step(dt){
     }
   }
 
-  // visuals
-  prop.rotation.z+=(6+S.throttle*55+speed*.15)*dt;
+  // visuals: gear animation, prop spin (stopped if broken), particles
+  const gearTarget=S.gearDown?1:0; // 1 = extended, 0 = retracted
+  S.gearAnim=S.gearAnim===undefined?1:S.gearAnim;
+  S.gearAnim+=(gearTarget-S.gearAnim)*Math.min(1,dt*3); // smooth retract/extend
+  for(const w of gearMeshes){
+    const ext=S.gearAnim;
+    w.mesh.position.y=w.baseY-(1-ext)*0.55; // tuck up into fuselage when retracted
+    w.mesh.visible=ext>0.05;
+  }
+  if(!S.propBroken)prop.rotation.z+=(6+S.throttle*55+speed*.15)*dt;
   plane.position.copy(S.pos);plane.quaternion.copy(S.quat);
+  // engine sound reflects fuel state + broken prop
+  if(actx&&again){
+    const f=50+S.throttle*95+speed*.25;
+    osc.frequency.value=f;osc2.frequency.value=f*0.5+3;
+    const g=(S.muted||S.crashed||engineOut)?0:0.035+S.throttle*0.075+(S.onGround?0.02:0);
+    again.gain.value+=(g-again.gain.value)*Math.min(1,dt*8);
+  }
+  updateDust(dt);updateSparks(dt);
 
   // camera
   if(S.cam===0){
@@ -408,15 +564,20 @@ function step(dt){
   $('hHdg').textContent=String(Math.round(hdg)).padStart(3,'0');
   $('hThr').textContent=Math.round(S.throttle*100)+'%';
   $('thrBar').style.height=(S.throttle*100)+'%';
-  $('warn').style.display=(!S.onGround&&!S.crashed&&speed<STALL_V+2)?'block':'none';
+  const stallWarn=S.flaps==='land'?STALL_V*0.8:STALL_V;
+  $('warn').style.display=(!S.onGround&&!S.crashed&&speed<stallWarn+2)?'block':'none';
+  // fuel + wind HUD
+  const fuelPct=Math.round(S.fuel/FUEL_MAX*100);
+  $('hFuel').textContent=fuelPct+'%';
+  $('hFuel').style.color=fuelPct<20?'#ff5555':fuelPct<40?'#ffcc55':'#7dffb8';
+  const windKts=Math.round(wind.length()*1.94384);
+  const windDirDeg=(Math.atan2(wind.x,-wind.z)*180/Math.PI+360)%360;
+  $('hWind').textContent=windKts+' kts '+String(Math.round(windDirDeg)).padStart(3,'0')+'°';
+  if(S.fuel<=0&&!S.propBroken)$('warn').textContent='FUEL OUT — GLIDING';
+  else if(S.fuel<20&&!S.propBroken)$('warn').textContent='LOW FUEL';
+  else $('warn').textContent='STALL';
 
-  // engine sound
-  if(actx&&again){
-    const f=50+S.throttle*95+speed*.25;
-    osc.frequency.value=f;osc2.frequency.value=f*0.5+3;
-    const g=(S.muted||S.crashed)?0:0.035+S.throttle*0.075+(S.onGround?0.02:0);
-    again.gain.value+=(g-again.gain.value)*Math.min(1,dt*8);
-  }
+  // engine sound handled above (reflects fuel/prop state)
 }
 
 // ---------------- main loop ----------------
