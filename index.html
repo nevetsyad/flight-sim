@@ -290,11 +290,9 @@ function step(dt){
   const eff=Math.min(1,Math.max(.12,speed/48)); // control effectiveness scales with airspeed
   const onRw=S.onGround&&Math.abs(S.pos.x)<=RW.hw+4;
   const aoaMax=0.32; // beyond this the wing stalls
-  const trim=Math.min(0.12,Math.max(0,(aoaMax-aoa)*4.2)); // stick-free trim: wing washes out past the balance AoA
-  const effPitch=onRw?Math.max(0,pitch):pitch; // wheels hold the tail down on the ground
-  const pitchIn=onRw?Math.max(0,pitch):pitch;
+  const trim=Math.min(0.5,Math.max(0,(aoaMax-aoa)*4.2)); // stick-free trim: wing washes out past the balance AoA
   // attitude-hold: with no elevator input the airframe settles toward level flight
-  const hold=onRw?0:Math.min(1,speed/60)*(-0.35*(fwdV.y+vDir.y)-1.8*S.omega.x);
+  const hold=onRw?0:Math.min(1,speed/60)*(-0.30*(fwdV.y+vDir.y)-1.8*S.omega.x);
   // stall mush: nose drops away when the wing can no longer hold it
   const mushT=(!onRw&&aoa>aoaMax)?(aoa-aoaMax)*4.5*Math.min(1,speed/STALL_V):0;
   // weathervane stability: gently align nose with the flight path
@@ -313,15 +311,18 @@ function step(dt){
   const lift=q*CL;
   const drag=q*(0.035+CL*CL*0.042);
   const thrust=S.throttle*18*(S.onGround?1:Math.max(.35,1-speed/260));
+  // ground effect: extra lift when close to the surface
+  const ghNow=groundHeight(S.pos.x,S.pos.z);
+  const hAbove=Math.max(0.1,S.pos.y-ghNow-GEAR);
+  const groundEffect=hAbove<3?1+(3-hAbove)/3*0.5:1; // up to 50% more lift within 3 units
   const rollDamp=onRw?8:1.5; // wheels keep wings level on the ground; mild damping in air
-  const pitchDamp=onRw?0:1.8; // pitch damping so the airframe settles instead of looping
-  const aoaDamp=onRw?0:1.5; // AoA damping to prevent pitch oscillation
+  const pitchDamp=1.8; // pitch damping so the airframe settles instead of looping
 
   const acc=new THREE.Vector3(0,-9.81,0);
   // lift acts perpendicular to velocity, in the plane of symmetry
-  const liftDir=new THREE.Vector3().crossVectors(vDir,rightV);
+  const liftDir=new THREE.Vector3().crossVectors(rightV,vDir);
   if(liftDir.lengthSq()<0.04)liftDir.copy(upV);else liftDir.normalize();
-  acc.addScaledVector(liftDir,lift);
+  acc.addScaledVector(liftDir,lift*groundEffect);
   acc.addScaledVector(vDir,-drag);
   acc.addScaledVector(fwdV,thrust);
 
@@ -329,7 +330,7 @@ function step(dt){
   S.pos.addScaledVector(S.vel,dt);
 
   // angular dynamics (body frame)
-  let tOx=pitchIn*1.35+hold-mushT-mush*0.45-S.omega.x*pitchDamp;
+  let tOx=pitch*1.35+hold-mushT-mush*0.45-S.omega.x*pitchDamp;
   const tOy=-yaw*0.55*eff;
   let tOz=(onRw?roll*2.4*eff:0)-S.omega.z*rollDamp;
   const sm=1-Math.exp(-5*dt);
@@ -349,6 +350,7 @@ function step(dt){
   if(S.pos.y<=gh+GEAR){
     const impactV=S.vel.y;
     S.pos.y=gh+GEAR;
+    // only zero downward velocity; let lift push the plane up
     if(S.vel.y<0)S.vel.y=0;
     const wasAir=!S.onGround;
     S.onGround=true;
@@ -362,6 +364,17 @@ function step(dt){
     }
   }else if(S.pos.y>gh+GEAR+0.5){
     S.onGround=false;
+  }
+  if(S.onGround&&onRw){
+    // tailwheel: nose stays down until lift is strong enough to raise it
+    const pitchUp=Math.min(1,Math.max(0,(speed-55)/25)); // 0 at 55kts, 1 at 80kts
+    S.omega.x*=pitchUp;
+    if(pitchUp<1){
+      // gently pull nose back toward level while wheels are on the ground
+      const qInv2=S.quat.clone().invert();
+      const fwdLocal=new THREE.Vector3(0,0,-1).applyQuaternion(qInv2);
+      S.omega.x+=fwdLocal.y*3.5*(1-pitchUp)*dt;
+    }
   }
   if(S.onGround){
     const brake=keys.Space?2.2:0.15;
