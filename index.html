@@ -487,7 +487,7 @@ function step(dt){
     tOz+=S.omega.y*1.2*coord;           // turning builds bank naturally
   }
   // pitch damping: the airframe resists rapid pitch changes so held input settles instead of looping
-  tOx-=S.omega.x*4.5;
+  tOx-=S.omega.x*5.5; // increased from 4.5 to reduce porpoising during takeoff
   // dive recovery: in a steep descent the airflow from below pitches the nose up toward level
   if(!onRw&&vsAir<-8)tOx+=Math.min(2.5,(-vsAir-8)*0.12);
   // pitch stability: weathervane torque aligns the nose with the flight path (stronger with speed)
