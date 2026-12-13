@@ -499,8 +499,8 @@ function step(dt){
     // drag damping: high speed = more drag, which naturally decelerates toward trim
     if(speed>trimV)tOx-=(speed-trimV)*0.015*Math.min(1,speed/60);
   }
-  // altitude hold: gentle feedback to maintain level flight without input
-  if(!onRw&&speed>30){
+  // altitude hold: gentle feedback to maintain level flight without input (only when hands-off)
+  if(!onRw&&speed>30&&Math.abs(pitch)<0.1){
     const targetVs=0; // no vertical speed when trimmed
     tOx+=(targetVs-S.vel.y)*25.0*Math.min(1,speed/60);
   }
