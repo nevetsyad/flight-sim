@@ -422,7 +422,7 @@ function step(dt){
   const stallV=S.flaps==='land'?STALL_V*0.8:STALL_V; // flaps lower stall speed
   const trim=Math.min(0.5,Math.max(0,(aoaMax-aoa)*4.2)); // stick-free trim: wing washes out past the balance AoA
   // attitude-hold: with no elevator input the airframe settles toward level flight
-  const hold=onRw?0:Math.min(1,speed/60)*(-0.30*(fwdV.y+vDir.y)-1.8*S.omega.x);
+  const hold=onRw?0:Math.min(1,speed/60)*(-0.50*(fwdV.y+vDir.y)-1.8*S.omega.x); // increased from 0.30 to prevent nose-drop at liftoff
   // stall mush: nose drops away when the wing can no longer hold it
   const mushT=(!onRw&&aoa>aoaMax)?(aoa-aoaMax)*4.5*Math.min(1,speed/STALL_V):0;
   // weathervane stability: gently align nose with the flight path
@@ -499,8 +499,8 @@ function step(dt){
     // drag damping: high speed = more drag, which naturally decelerates toward trim
     if(speed>trimV)tOx-=(speed-trimV)*0.015*Math.min(1,speed/60);
   }
-  // altitude hold: gentle feedback to maintain level flight without input (only when hands-off)
-  if(!onRw&&speed>30&&Math.abs(pitch)<0.1){
+  // altitude hold: gentle feedback to maintain level flight without input (only when hands-off and roughly level)
+  if(!onRw&&speed>30&&Math.abs(pitch)<0.1&&Math.abs(S.vel.y)<2){
     const targetVs=0; // no vertical speed when trimmed
     tOx+=(targetVs-S.vel.y)*25.0*Math.min(1,speed/60);
   }
@@ -575,6 +575,19 @@ function step(dt){
       const fwdLocal=new THREE.Vector3(0,0,-1).applyQuaternion(qInv2);
       const gravTorque=-9.81*0.35*Math.max(0,-fwdLocal.y)*(1-pitchUp);
       S.omega.x-=gravTorque*dt*60*pitchUp; // scale into the per-frame omega update below
+    }
+    // keep the airframe level on the ground: cancel residual pitch AND roll so it doesn't tip over
+    // (only when slow/parked — let the nose rise naturally during takeoff roll)
+    if(speed<30){
+      const qInv3=S.quat.clone().invert();
+      const fwdLocal3=new THREE.Vector3(0,0,-1).applyQuaternion(qInv3);
+      if(Math.abs(fwdLocal3.y)>0.002){
+        S.quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0),fwdLocal3.y*Math.min(1,dt*4))).normalize();
+      }
+      const rtLocal=new THREE.Vector3(1,0,0).applyQuaternion(qInv3);
+      if(Math.abs(rtLocal.y)>0.002){
+        S.quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),-rtLocal.y*Math.min(1,dt*4))).normalize();
+      }
     }
   }
   if(S.onGround){
