@@ -254,16 +254,16 @@ function msg(t){msgEl.textContent=t;msgEl.style.display=t?'block':'none';}
 
 // ---------------- state ----------------
 const keys={};
-const STALL_V=31,GEAR=1.05,FUEL_MAX=250;
+const STALL_V=31,GEAR=1.05,BELLY=0.58,FUEL_MAX=250;
 const WIND={baseDir:Math.PI*0.25,baseSpeed:4,gustT:0}; // wind state declared early so reset() can touch it
 const S={pos:new THREE.Vector3(),vel:new THREE.Vector3(),quat:new THREE.Quaternion(),
   omega:new THREE.Vector3(),throttle:0,onGround:true,crashed:false,pause:false,cam:0,muted:false,
-  fuel:FUEL_MAX,gearDown:true,flaps:'off',propBroken:false};
+  fuel:FUEL_MAX,gearDown:true,flaps:'off',propBroken:false,rotated:false};
 function reset(){
   for(const k of Object.keys(keys))keys[k]=false;
   S.pos.set(0,GEAR,RW.len-45);S.vel.set(0,0,0);S.quat.identity();S.omega.set(0,0,0);
   S.throttle=0;S.onGround=true;S.crashed=false;S.fuel=FUEL_MAX;
-  S.gearDown=true;S.gearAnim=1;S.flaps='off';S.propBroken=false;S.warnedFuelOut=false;
+  S.gearDown=true;S.gearAnim=1;S.flaps='off';S.propBroken=false;S.warnedFuelOut=false;S.rotated=false;
   $('hFlaps').textContent='OFF';$('hGear').textContent='DOWN';$('hFuel').textContent='100%';$('hThr').textContent='0%';$('thrBar').style.height='0%';
   $('warn').textContent='STALL';$('warn').style.display='none';
   WIND.gustT=0; // deterministic wind phase on reset
@@ -388,7 +388,8 @@ function step(dt){
     S.vel.y-=9.81*dt;
     S.pos.addScaledVector(S.vel,dt);
     const ghW=groundHeight(S.pos.x,S.pos.z);
-    if(S.pos.y<=ghW+GEAR){S.pos.y=ghW+GEAR;if(S.vel.y<0)S.vel.y*=-0.25;
+    const wreckClearance=S.gearDown?GEAR:BELLY;
+    if(S.pos.y<=ghW+wreckClearance){S.pos.y=ghW+wreckClearance;if(S.vel.y<0)S.vel.y*=-0.25;
       S.vel.x*=Math.max(0,1-3*dt);S.vel.z*=Math.max(0,1-3*dt);}
     S.omega.multiply(Math.max(0,1-0.8*dt));
     const w4c=new THREE.Quaternion(S.omega.x,S.omega.y,S.omega.z,0);
@@ -397,7 +398,7 @@ function step(dt){
     S.quat.normalize();
     plane.position.copy(S.pos);plane.quaternion.copy(S.quat);
     updateDust(dt);updateSparks(dt);
-    $('hAlt').textContent=Math.round((S.pos.y-GEAR)*3.28084);
+    $('hAlt').textContent=Math.round((S.pos.y-(S.gearDown?GEAR:BELLY))*3.28084);
     $('hVs').textContent=Math.round(S.vel.y*196.85);
     $('warn').style.display='none';
     return;
@@ -423,8 +424,10 @@ function step(dt){
   const flightPath=Math.atan2(vDir.y,Math.max(0.05,vDir.dot(fwdV)));
   const eff=Math.min(1,Math.max(.12,speed/48)); // control effectiveness scales with airspeed
   const onRw=S.onGround&&Math.abs(S.pos.x)<=RW.hw+4;
+  const onRunway=onRw&&Math.abs(S.pos.z)<=RW.len;
   const aoaMax=S.flaps==='land'?0.38:0.32; // flaps raise the stall AoA
-  const stallV=S.flaps==='land'?STALL_V*0.8:STALL_V; // flaps lower stall speed
+  const stallV=S.flaps==='land'?STALL_V*0.8:STALL_V;
+  if(onRunway&&pitch>0&&speed>STALL_V*1.2)S.rotated=true; // require positive elevator to rotate on the runway
   const trim=Math.min(0.5,Math.max(0,(aoaMax-aoa)*4.2)); // stick-free trim: wing washes out past the balance AoA
 
   const flapLift=S.flaps==='land'?0.18:0;
@@ -455,7 +458,11 @@ function step(dt){
   // lift acts perpendicular to velocity, in the plane of symmetry
   const liftDir=new THREE.Vector3().crossVectors(rightV,vDir);
   if(liftDir.lengthSq()<0.04)liftDir.copy(upV);else liftDir.normalize();
-  acc.addScaledVector(liftDir,lift*groundEffect);
+  // Keep the wheels planted on the runway until the pilot rotates. The simplified
+  // lift model gives a sizable trim lift even at zero AoA, so cap it below weight
+  // during a no-input ground roll; positive elevator restores full lift for takeoff.
+  const runwayLift=S.onGround&&!S.rotated?Math.min(lift*groundEffect,9.81*0.82):lift*groundEffect;
+  acc.addScaledVector(liftDir,runwayLift);
   acc.addScaledVector(vDir,-drag); // drag acts opposite air-relative motion
   acc.addScaledVector(fwdV,thrust);
   // wind pushes the airframe (light plane => noticeable drift)
@@ -479,7 +486,7 @@ function step(dt){
   const pitchDamp=4+speed*0.05;
   let tOx=pitch*3.0-S.omega.x*pitchDamp;
   // AoA stability: the airflow weathervanes the nose toward the trim AoA (always active)
-  tOx+=(aoaTrim-aoa)*2.0*Math.min(1,speed/STALL_V);
+  if(!onRunway)tOx+=(aoaTrim-aoa)*2.0*Math.min(1,speed/STALL_V);
   // stall mush: past the balance AoA the wing lets go and the nose drops away
   if(!onRw&&aoa>aoaMax)tOx-=(aoa-aoaMax)*6.0*Math.min(1,speed/STALL_V);
   // dive recovery: in a steep descent the airflow from below pitches the nose back up
@@ -496,7 +503,7 @@ function step(dt){
   }
   // speed stability: faster than trim speed = more lift = nose rises; the airframe
   // naturally settles toward a hands-off trim speed instead of diverging
-  if(!onRw&&speed>STALL_V*1.2)tOx-=(speed-STALL_V*1.2)*0.03*Math.min(1,speed/60);
+  if(!onRw&&speed>STALL_V*2.0)tOx-=(speed-STALL_V*2.0)*0.03*Math.min(1,speed/60);
   // rudder: works on the ground via wheel steering (below) and in the air; yaw damping keeps it from over-rotating
   let tOy=-yaw*(onRw?0.9:0.55)*Math.max(eff,0.3)-S.omega.y*(onRw?2:1.2);
   // coordinated flight: bank couples into turn rate, turn couples back into bank (no slipping around)
@@ -520,14 +527,16 @@ function step(dt){
   // ground interaction
   axes();
   const gh=groundHeight(S.pos.x,S.pos.z);
-  if(S.pos.y<=gh+GEAR){
+  const contactClearance=S.gearDown?GEAR:BELLY;
+  if(S.pos.y<=gh+contactClearance){
     const impactV=S.vel.y;
-    S.pos.y=gh+GEAR;
+    S.pos.y=gh+contactClearance;
     // only zero downward velocity; let lift push the plane up
     if(S.vel.y<0)S.vel.y=0;
     const wasAir=!S.onGround;
     S.onGround=true;
     if(wasAir){
+      S.rotated=false;
       const impactVy=impactV; // use the pre-impact vertical speed captured above
       // terrain can rise under the plane (landing up a hillside): measure the true closing rate
       // against the ground surface, or a "gentle" descent onto rising ground reads as soft
@@ -543,10 +552,10 @@ function step(dt){
       const impactVxz=Math.hypot(S.vel.x,S.vel.z);
       // a steep dive into the ground crashes regardless of gear — measure the flight-path
       // angle at impact, not just vertical speed (a pulled-out dive still hits hard)
-      const flightPathAngle=Math.atan2(-S.vel.y,Math.max(1,impactVxz)); // descent angle of the velocity vector
-      const gentleWheelsUp=wheelsUp&&closingVy>-1.0&&Math.abs(bank)<0.12&&pitchAngle<0.15&&speed>8;
+      const flightPathAngle=Math.atan2(-impactV,Math.max(1,impactVxz)); // descent angle of the velocity vector
+      const gentleWheelsUp=wheelsUp&&closingVy>-1.0&&Math.abs(bank)<0.12&&Math.abs(pitchAngle)<0.15&&speed>8;
       // a wheels-up touchdown at speed snaps the prop — that IS the belly landing, even if slightly firm
-      const propSnap=wheelsUp&&closingVy>-5&&Math.abs(bank)<0.35&&pitchAngle<0.4&&speed>8;
+      const propSnap=wheelsUp&&closingVy>-5&&Math.abs(bank)<0.35&&Math.abs(pitchAngle)<0.4&&speed>8;
       const steepDive=flightPathAngle>0.5; // >~29 degrees down
       if(closingVy<-30||steepDive||(Math.abs(bank)>0.55&&speed>12)||fwdV.y<-0.6){
         S.crashed=true;S.omega.x-=1.5+Math.abs(impactVy)*0.1;dustPuff(S.pos.clone());msg('💥 CRASHED — press R to reset');
@@ -565,7 +574,7 @@ function step(dt){
         screech();dustPuff(S.pos.clone()); // normal touchdown feel
       }
     }
-  }else if(S.pos.y>gh+GEAR+0.5){
+  }else if(S.pos.y>gh+contactClearance+0.5){
     S.onGround=false;
   }
   if(S.onGround&&onRw){
@@ -586,6 +595,7 @@ function step(dt){
     S.vel.z*=Math.max(0,1-brake*dt);
     S.vel.y*=Math.max(0,1-5*dt); // wheels soak up bounce — the plane settles instead of porpoising/hovering
     if(S.throttle<0.01&&S.vel.lengthSq()<0.36)S.vel.set(0,0,0); // parked: static friction holds it put
+    if(!onRunway&&!S.rotated){S.vel.x*=Math.max(0,1-2*dt);S.vel.z*=Math.max(0,1-2*dt);}
     if(S.propBroken){ // belly sliding: fuselage drag bleeds speed fast — no more takeoff
       S.vel.x*=Math.max(0,1-1.2*dt);S.vel.z*=Math.max(0,1-1.2*dt);
     }
@@ -646,7 +656,7 @@ function step(dt){
 
   // HUD
   $('hIas').textContent=Math.round(speed*1.94384);
-  $('hAlt').textContent=Math.round((S.pos.y-GEAR)*3.28084);
+  $('hAlt').textContent=Math.round((S.pos.y-(S.gearDown?GEAR:BELLY))*3.28084);
   $('hVs').textContent=Math.round(S.vel.y*196.85);
   const hdg=(Math.atan2(fwdV.x,-fwdV.z)*180/Math.PI+360)%360;
   $('hHdg').textContent=String(Math.round(hdg)).padStart(3,'0');

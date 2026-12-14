@@ -1,0 +1,11 @@
+{
+  "name": "flight-sim",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/flight-sim.test.mjs"
+  },
+  "devDependencies": {
+    "three": "0.160.0"
+  }
+}
