@@ -482,8 +482,8 @@ function step(dt){
   // hands-off stability: attitude hold + vertical speed damping (only without input,
   // only when roughly upright — don't fight extreme attitudes like dives or loops)
   const pitchAngle=Math.asin(Math.max(-1,Math.min(1,fwdV.y)));
-  if(Math.abs(pitch)<0.1&&!onRw&&speed>15&&Math.abs(pitchAngle)<0.7){
-    tOx+=-pitchAngle*3.0;
+  if(!onRw&&speed>15&&Math.abs(pitchAngle)<0.7){
+    tOx+=-pitchAngle*2.5;
     // vertical speed damping: only when the airframe is aligned with the flight path
     // (a diving plane has huge geometric vs but healthy AoA — it should NOT be pulled out)
     if(Math.abs(aoa)<0.5)tOx+=Math.max(-1.5,Math.min(1.5,-S.vel.y*0.3))*Math.min(1,speed/STALL_V);
