@@ -253,15 +253,19 @@ const msgEl=$('msg');
 function msg(t){msgEl.textContent=t;msgEl.style.display=t?'block':'none';}
 
 // ---------------- state ----------------
+const keys={};
 const STALL_V=31,GEAR=1.05,FUEL_MAX=250;
 const WIND={baseDir:Math.PI*0.25,baseSpeed:4,gustT:0}; // wind state declared early so reset() can touch it
 const S={pos:new THREE.Vector3(),vel:new THREE.Vector3(),quat:new THREE.Quaternion(),
   omega:new THREE.Vector3(),throttle:0,onGround:true,crashed:false,pause:false,cam:0,muted:false,
   fuel:FUEL_MAX,gearDown:true,flaps:'off',propBroken:false};
 function reset(){
+  for(const k of Object.keys(keys))keys[k]=false;
   S.pos.set(0,GEAR,RW.len-45);S.vel.set(0,0,0);S.quat.identity();S.omega.set(0,0,0);
   S.throttle=0;S.onGround=true;S.crashed=false;S.fuel=FUEL_MAX;
-  S.gearDown=true;S.flaps='off';S.propBroken=false;S.warnedFuelOut=false;
+  S.gearDown=true;S.gearAnim=1;S.flaps='off';S.propBroken=false;S.warnedFuelOut=false;
+  $('hFlaps').textContent='OFF';$('hGear').textContent='DOWN';$('hFuel').textContent='100%';$('hThr').textContent='0%';$('thrBar').style.height='0%';
+  $('warn').textContent='STALL';$('warn').style.display='none';
   WIND.gustT=0; // deterministic wind phase on reset
   prop.visible=true; // reset restores broken blades visually too
   msg('');
@@ -270,13 +274,13 @@ function snapCam(){axes();camera.position.copy(S.pos).add(new THREE.Vector3(0,3.
 reset();snapCam();
 
 // ---------------- input ----------------
-const keys={};
 const HANDLED=new Set(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space',
   'KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','KeyC','KeyR','KeyP','KeyM','KeyH',
   'KeyF','KeyG','ShiftLeft','ShiftRight','ControlLeft','ControlRight']);
 addEventListener('keydown',e=>{
   if(HANDLED.has(e.code))e.preventDefault(); // also stops Ctrl+R reload while using throttle
   keys[e.code]=true;initAudio();
+  if(e.repeat&&['KeyC','KeyR','KeyP','KeyM','KeyH','KeyF','KeyG'].includes(e.code))return;
   if(e.code==='KeyC'){S.cam=(S.cam+1)%2;$('hCam').textContent=S.cam?'COCKPIT':'CHASE';}
   if(e.code==='KeyR'&&!e.ctrlKey){reset();snapCam();}
   if(e.code==='KeyP'){S.pause=!S.pause;msg(S.pause?'PAUSED — press P':'');}
@@ -286,6 +290,7 @@ addEventListener('keydown',e=>{
   if(e.code==='KeyG'){S.gearDown=!S.gearDown;$('hGear').textContent=S.gearDown?'DOWN':'UP';}
 });
 addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('blur',()=>{for(const k of Object.keys(keys))keys[k]=false;});
 
 // ---------------- touchdown FX: screech + dust ----------------
 function screech(){
@@ -312,7 +317,7 @@ function dustPuff(pos){
 function updateDust(dt){
   for(let i=dustPool.length-1;i>=0;i--){
     const p=dustPool[i];p.life-=dt*1.4;
-    if(p.life<=0){scene.remove(p.s);dustPool.splice(i,1);continue;}
+    if(p.life<=0){scene.remove(p.s);p.s.material.dispose();dustPool.splice(i,1);continue;}
     p.s.position.addScaledVector(p.v,dt);p.v.y-=2*dt;
     p.s.material.opacity=0.55*p.life;
   }
@@ -341,13 +346,13 @@ function spawnSparks(pos){
 function updateSparks(dt){
   for(let i=sparkPool.length-1;i>=0;i--){
     const p=sparkPool[i];p.life-=dt*1.6;
-    if(p.life<=0){scene.remove(p.s);sparkPool.splice(i,1);continue;}
+    if(p.life<=0){scene.remove(p.s);p.s.material.dispose();sparkPool.splice(i,1);continue;}
     p.s.position.addScaledVector(p.v,dt);p.v.y-=9.8*dt;
     p.s.material.opacity=p.life;
   }
   for(let i=debrisBlades.length-1;i>=0;i--){
     const d=debrisBlades[i];d.life-=dt;
-    if(d.life<=0){scene.remove(d.m);debrisBlades.splice(i,1);continue;}
+    if(d.life<=0){scene.remove(d.m);d.m.geometry.dispose();d.m.material.dispose();debrisBlades.splice(i,1);continue;}
     d.m.position.addScaledVector(d.v,dt);d.v.y-=9.8*dt;
     d.m.rotation.x+=d.rv.x*dt;d.m.rotation.y+=d.rv.y*dt;d.m.rotation.z+=d.rv.z*dt;
   }
@@ -483,7 +488,8 @@ function step(dt){
   // only when roughly upright — don't fight extreme attitudes like dives or loops)
   const pitchAngle=Math.asin(Math.max(-1,Math.min(1,fwdV.y)));
   if(!onRw&&speed>15&&Math.abs(pitchAngle)<0.7){
-    tOx+=-pitchAngle*2.5;
+    const inputDamping=pitch===0?1:0.35;
+    tOx+=-pitchAngle*2.5*inputDamping;
     // vertical speed damping: only when the airframe is aligned with the flight path
     // (a diving plane has huge geometric vs but healthy AoA — it should NOT be pulled out)
     if(Math.abs(aoa)<0.5)tOx+=Math.max(-1.5,Math.min(1.5,-S.vel.y*0.3))*Math.min(1,speed/STALL_V);
@@ -647,17 +653,18 @@ function step(dt){
   $('hThr').textContent=Math.round(S.throttle*100)+'%';
   $('thrBar').style.height=(S.throttle*100)+'%';
   const stallWarn=S.flaps==='land'?STALL_V*0.8:STALL_V;
-  $('warn').style.display=(!S.onGround&&!S.crashed&&speed<stallWarn+2)?'block':'none';
-  // fuel + wind HUD
   const fuelPct=Math.round(S.fuel/FUEL_MAX*100);
+  const isStall=!S.onGround&&!S.crashed&&speed<stallWarn+2;
+  const fuelWarning=S.fuel<=0?'FUEL OUT — GLIDING':S.fuel<20?'LOW FUEL':'';
+  $('warn').textContent=fuelWarning||(isStall?'STALL':'');
+  $('warn').style.display=(fuelWarning||isStall)?'block':'none';
+  // fuel + wind HUD
   $('hFuel').textContent=fuelPct+'%';
   $('hFuel').style.color=fuelPct<20?'#ff5555':fuelPct<40?'#ffcc55':'#7dffb8';
   const windKts=Math.round(wind.length()*1.94384);
   const windDirDeg=(Math.atan2(wind.x,-wind.z)*180/Math.PI+360)%360;
-  $('hWind').textContent=windKts+' kts '+String(Math.round(windDirDeg)).padStart(3,'0')+'°';
-  if(S.fuel<=0&&!S.propBroken)$('warn').textContent='FUEL OUT — GLIDING';
-  else if(S.fuel<20&&!S.propBroken)$('warn').textContent='LOW FUEL';
-  else $('warn').textContent='STALL';
+  const windArrow=['↑','↗','→','↘','↓','↙','←','↖'][Math.round(windDirDeg/45)%8];
+  $('hWind').textContent=windArrow+' '+windKts+' kts '+String(Math.round(windDirDeg)).padStart(3,'0')+'°';
 
   // engine sound handled above (reflects fuel/prop state)
 }
