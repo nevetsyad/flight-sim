@@ -414,21 +414,13 @@ function step(dt){
 
   // signed angle of attack (nose above flight path => positive)
   const aoa=Math.atan2(-vDir.dot(upV),Math.max(0.05,vDir.dot(fwdV)));
-  // vertical speed relative to the air: a diving plane has airflow from below, pushing the nose up
-  const vsAir=vDir.y*speed;
+  // flight-path angle: how steeply the velocity vector points up/down (independent of nose attitude)
+  const flightPath=Math.atan2(vDir.y,Math.max(0.05,vDir.dot(fwdV)));
   const eff=Math.min(1,Math.max(.12,speed/48)); // control effectiveness scales with airspeed
   const onRw=S.onGround&&Math.abs(S.pos.x)<=RW.hw+4;
   const aoaMax=S.flaps==='land'?0.38:0.32; // flaps raise the stall AoA
   const stallV=S.flaps==='land'?STALL_V*0.8:STALL_V; // flaps lower stall speed
   const trim=Math.min(0.5,Math.max(0,(aoaMax-aoa)*4.2)); // stick-free trim: wing washes out past the balance AoA
-  // attitude-hold: with no elevator input the airframe settles toward level flight
-  const hold=onRw?0:Math.min(1,speed/60)*(-0.50*(fwdV.y+vDir.y)-1.8*S.omega.x); // increased from 0.30 to prevent nose-drop at liftoff
-  // stall mush: nose drops away when the wing can no longer hold it
-  const mushT=(!onRw&&aoa>aoaMax)?(aoa-aoaMax)*4.5*Math.min(1,speed/STALL_V):0;
-  // weathervane stability: gently align nose with the flight path
-  const qInv=S.quat.clone().invert();
-  const wAxis=fwdV.clone().cross(vDir).applyQuaternion(qInv)
-    .multiplyScalar(0.35*Math.min(1,speed/60));
 
   const flapLift=S.flaps==='land'?0.18:0;
   const flapDrag=S.flaps==='land'?0.06:0;
@@ -436,7 +428,7 @@ function step(dt){
   // stall / mush
   const mush=Math.min(1,Math.max(0,(stallV+4-speed)/12));
   let CL=trim+aoa*4.2+flapLift;
-  if(aoa>aoaMax)CL*=Math.max(.25,1-(aoa-aoaMax)*3.2);
+  if(aoa>aoaMax)CL*=Math.max(.12,1-(aoa-aoaMax)*3.2);
   CL*=(1-mush*.55);
   CL=Math.max(-1.2,Math.min(1.6,CL));
 
@@ -453,7 +445,6 @@ function step(dt){
   const hAbove=Math.max(0.1,S.pos.y-ghNow-GEAR);
   const groundEffect=hAbove<3?1+(3-hAbove)/3*0.5:1; // up to 50% more lift within 3 units
   const rollDamp=onRw?8:1.5; // wheels keep wings level on the ground; mild damping in air
-  const pitchDamp=1.8; // pitch damping so the airframe settles instead of looping
 
   const acc=new THREE.Vector3(0,-9.81,0);
   // lift acts perpendicular to velocity, in the plane of symmetry
@@ -476,7 +467,30 @@ function step(dt){
   S.pos.addScaledVector(S.vel,dt);
 
   // angular dynamics (body frame)
-  let tOx=pitch*1.35+hold-mushT-mush*0.45-S.omega.x*pitchDamp;
+  // pitch: one clean model — elevator + AoA trim toward a small positive angle of attack,
+  // plus weathervane stability and damping. No competing altitude/attitude-hold hacks.
+  const aoaTrim=0.12; // hands-off trim AoA (~7°): the airframe naturally wants to sit here
+  // pitch: elevator + aerodynamic damping (grows with speed) — one clean model
+  const pitchDamp=4+speed*0.05;
+  let tOx=pitch*1.4-S.omega.x*pitchDamp;
+  // AoA stability: the airflow weathervanes the nose toward the trim AoA (always active)
+  tOx+=(aoaTrim-aoa)*2.0*Math.min(1,speed/STALL_V);
+  // stall mush: past the balance AoA the wing lets go and the nose drops away
+  if(!onRw&&aoa>aoaMax)tOx-=(aoa-aoaMax)*6.0*Math.min(1,speed/STALL_V);
+  // dive recovery: in a steep descent the airflow from below pitches the nose back up
+  if(!onRw&&speed>15&&flightPath<-0.14)tOx+=Math.min(2.0,(-flightPath-0.14)*8);
+  // hands-off stability: attitude hold + vertical speed damping (only without input,
+  // only when roughly upright — don't fight extreme attitudes like dives or loops)
+  const pitchAngle=Math.asin(Math.max(-1,Math.min(1,fwdV.y)));
+  if(Math.abs(pitch)<0.1&&!onRw&&speed>15&&Math.abs(pitchAngle)<0.7){
+    tOx+=-pitchAngle*3.0;
+    // vertical speed damping: only when the airframe is aligned with the flight path
+    // (a diving plane has huge geometric vs but healthy AoA — it should NOT be pulled out)
+    if(Math.abs(aoa)<0.5)tOx+=Math.max(-1.5,Math.min(1.5,-S.vel.y*0.3))*Math.min(1,speed/STALL_V);
+  }
+  // speed stability: faster than trim speed = more lift = nose rises; the airframe
+  // naturally settles toward a hands-off trim speed instead of diverging
+  if(!onRw&&speed>STALL_V*1.2)tOx-=(speed-STALL_V*1.2)*0.03*Math.min(1,speed/60);
   // rudder: works on the ground via wheel steering (below) and in the air; yaw damping keeps it from over-rotating
   let tOy=-yaw*(onRw?0.9:0.55)*Math.max(eff,0.3)-S.omega.y*(onRw?2:1.2);
   // coordinated flight: bank couples into turn rate, turn couples back into bank (no slipping around)
@@ -486,28 +500,10 @@ function step(dt){
     tOy+=-S.omega.z*0.5*coord;          // established turn keeps itself going
     tOz+=S.omega.y*1.2*coord;           // turning builds bank naturally
   }
-  // pitch damping: the airframe resists rapid pitch changes so held input settles instead of looping
-  tOx-=S.omega.x*5.5; // increased from 4.5 to reduce porpoising during takeoff
-  // dive recovery: in a steep descent the airflow from below pitches the nose up toward level
-  if(!onRw&&vsAir<-8)tOx+=Math.min(2.5,(-vsAir-8)*0.12);
-  // pitch stability: weathervane torque aligns the nose with the flight path (stronger with speed)
-  tOx+=wAxis.x*2.2*Math.min(1,speed/50);
-  // speed stability: faster = more lift, slower = less; keeps trimmed flight from diverging
-  if(!onRw&&speed>15){
-    const trimV=STALL_V*2.4; // hands-off trim speed (~75 m/s ≈ 145 kts)
-    tOx+=(speed-trimV)*0.02*Math.min(1,speed/60);
-    // drag damping: high speed = more drag, which naturally decelerates toward trim
-    if(speed>trimV)tOx-=(speed-trimV)*0.015*Math.min(1,speed/60);
-  }
-  // altitude hold: gentle feedback to maintain level flight without input (only when hands-off and roughly level)
-  if(!onRw&&speed>30&&Math.abs(pitch)<0.1&&Math.abs(S.vel.y)<2){
-    const targetVs=0; // no vertical speed when trimmed
-    tOx+=(targetVs-S.vel.y)*25.0*Math.min(1,speed/60);
-  }
   const sm=1-Math.exp(-5*dt);
-  S.omega.x+=((tOx+wAxis.x-mushT)-S.omega.x)*sm;
-  S.omega.y+=((tOy+wAxis.y)-S.omega.y)*sm;
-  S.omega.z+=((tOz+wAxis.z)-S.omega.z)*sm;
+  S.omega.x+=(tOx-S.omega.x)*sm;
+  S.omega.y+=(tOy-S.omega.y)*sm;
+  S.omega.z+=(tOz-S.omega.z)*sm;
 
   // integrate attitude quaternion (body-frame rates)
   const w4=new THREE.Quaternion(S.omega.x,S.omega.y,S.omega.z,0);
@@ -539,12 +535,13 @@ function step(dt){
       // wheels-up landing: allowed ONLY if extremely gentle AND nearly level
       const wheelsUp=!S.gearDown;
       const impactVxz=Math.hypot(S.vel.x,S.vel.z);
+      // a steep dive into the ground crashes regardless of gear — measure the flight-path
+      // angle at impact, not just vertical speed (a pulled-out dive still hits hard)
+      const flightPathAngle=Math.atan2(-S.vel.y,Math.max(1,impactVxz)); // descent angle of the velocity vector
       const gentleWheelsUp=wheelsUp&&closingVy>-1.0&&Math.abs(bank)<0.12&&pitchAngle<0.15&&speed>8;
       // a wheels-up touchdown at speed snaps the prop — that IS the belly landing, even if slightly firm
-      const propSnap=wheelsUp&&closingVy>-6&&Math.abs(bank)<0.35&&pitchAngle<0.4&&speed>8;
-      // but a steep dive into the ground crashes regardless of gear
-      const impactAngle=Math.atan2(-closingVy,Math.max(1,impactVxz)); // descent angle at touchdown
-      const steepDive=impactAngle>0.5; // >~29 degrees down
+      const propSnap=wheelsUp&&closingVy>-5&&Math.abs(bank)<0.35&&pitchAngle<0.4&&speed>8;
+      const steepDive=flightPathAngle>0.5; // >~29 degrees down
       if(closingVy<-30||steepDive||(Math.abs(bank)>0.55&&speed>12)||fwdV.y<-0.6){
         S.crashed=true;S.omega.x-=1.5+Math.abs(impactVy)*0.1;dustPuff(S.pos.clone());msg('💥 CRASHED — press R to reset');
       }else if(wheelsUp&&!gentleWheelsUp&&!propSnap){
@@ -576,19 +573,6 @@ function step(dt){
       const gravTorque=-9.81*0.35*Math.max(0,-fwdLocal.y)*(1-pitchUp);
       S.omega.x-=gravTorque*dt*60*pitchUp; // scale into the per-frame omega update below
     }
-    // keep the airframe level on the ground: cancel residual pitch AND roll so it doesn't tip over
-    // (only when slow/parked — let the nose rise naturally during takeoff roll)
-    if(speed<30){
-      const qInv3=S.quat.clone().invert();
-      const fwdLocal3=new THREE.Vector3(0,0,-1).applyQuaternion(qInv3);
-      if(Math.abs(fwdLocal3.y)>0.002){
-        S.quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0),fwdLocal3.y*Math.min(1,dt*4))).normalize();
-      }
-      const rtLocal=new THREE.Vector3(1,0,0).applyQuaternion(qInv3);
-      if(Math.abs(rtLocal.y)>0.002){
-        S.quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),-rtLocal.y*Math.min(1,dt*4))).normalize();
-      }
-    }
   }
   if(S.onGround){
     const brake=keys.Space?2.2:0.15;
@@ -596,7 +580,10 @@ function step(dt){
     S.vel.z*=Math.max(0,1-brake*dt);
     S.vel.y*=Math.max(0,1-5*dt); // wheels soak up bounce — the plane settles instead of porpoising/hovering
     if(S.throttle<0.01&&S.vel.lengthSq()<0.36)S.vel.set(0,0,0); // parked: static friction holds it put
-    if(onRw){
+    if(S.propBroken){ // belly sliding: fuselage drag bleeds speed fast — no more takeoff
+      S.vel.x*=Math.max(0,1-1.2*dt);S.vel.z*=Math.max(0,1-1.2*dt);
+    }
+    if(onRw&&speed<10){
       S.omega.x=0;
       // keep the parked airframe level: cancel any residual nose-down attitude
       const qInv3=S.quat.clone().invert();
