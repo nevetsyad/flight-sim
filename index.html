@@ -609,11 +609,13 @@ function step(dt){
 
   // visuals: gear animation, prop spin (stopped if broken), particles
   const gearTarget=S.gearDown?1:0; // 1 = extended, 0 = retracted
-  S.gearAnim=S.gearAnim===undefined?1:S.gearAnim;
-  S.gearAnim+=(gearTarget-S.gearAnim)*Math.min(1,dt*3); // smooth retract/extend
+  let targetAnim = S.gearAnim === undefined ? 1 : S.gearAnim;
+  S.gearAnim = Math.max(0, Math.min(1, targetAnim + (gearTarget - targetAnim) * Math.min(1, dt * 3))); // smooth retract/extend, clamped to [0,1]
   for(const w of gearMeshes){
     const ext=S.gearAnim;
     w.mesh.position.y=w.baseY+(1-ext)*0.5; // retract: wheels + struts tuck UP under the wing (no more sink-then-vanish)
+    // hide wheels when fully retracted, show when extended
+    w.mesh.visible = ext > 0.01;
   }
   if(!S.propBroken)prop.rotation.z+=(6+S.throttle*55+speed*.15)*dt;
   plane.position.copy(S.pos);plane.quaternion.copy(S.quat);
