@@ -472,7 +472,7 @@ function step(dt){
   const aoaTrim=0.12; // hands-off trim AoA (~7°): the airframe naturally wants to sit here
   // pitch: elevator + aerodynamic damping (grows with speed) — one clean model
   const pitchDamp=4+speed*0.05;
-  let tOx=pitch*1.4-S.omega.x*pitchDamp;
+  let tOx=pitch*3.0-S.omega.x*pitchDamp;
   // AoA stability: the airflow weathervanes the nose toward the trim AoA (always active)
   tOx+=(aoaTrim-aoa)*2.0*Math.min(1,speed/STALL_V);
   // stall mush: past the balance AoA the wing lets go and the nose drops away
@@ -494,7 +494,7 @@ function step(dt){
   // rudder: works on the ground via wheel steering (below) and in the air; yaw damping keeps it from over-rotating
   let tOy=-yaw*(onRw?0.9:0.55)*Math.max(eff,0.3)-S.omega.y*(onRw?2:1.2);
   // coordinated flight: bank couples into turn rate, turn couples back into bank (no slipping around)
-  let tOz=-roll*2.4*eff-S.omega.z*rollDamp;
+  let tOz=onRw?0:-roll*3.6*eff-S.omega.z*rollDamp;
   if(!onRw&&speed>20){
     const coord=Math.min(1,speed/60);
     tOy+=-S.omega.z*0.5*coord;          // established turn keeps itself going
