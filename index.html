@@ -391,7 +391,7 @@ function step(dt){
     const wreckClearance=S.gearDown?GEAR:BELLY;
     if(S.pos.y<=ghW+wreckClearance){S.pos.y=ghW+wreckClearance;if(S.vel.y<0)S.vel.y*=-0.25;
       S.vel.x*=Math.max(0,1-3*dt);S.vel.z*=Math.max(0,1-3*dt);}
-    S.omega.multiply(Math.max(0,1-0.8*dt));
+    S.omega.multiplyScalar(Math.max(0,1-0.8*dt)); // scalar: multiply() would treat the number as a Vector and NaN out
     const w4c=new THREE.Quaternion(S.omega.x,S.omega.y,S.omega.z,0);
     const dqc=S.quat.clone().multiply(w4c);
     S.quat.x+=dqc.x*0.5*dt;S.quat.y+=dqc.y*0.5*dt;S.quat.z+=dqc.z*0.5*dt;S.quat.w+=dqc.w*0.5*dt;
@@ -430,12 +430,14 @@ function step(dt){
   if(onRunway&&pitch>0&&speed>STALL_V*1.2)S.rotated=true; // require positive elevator to rotate on the runway
   const trim=Math.min(0.5,Math.max(0,(aoaMax-aoa)*4.2)); // stick-free trim: wing washes out past the balance AoA
 
-  const flapLift=S.flaps==='land'?0.18:0;
+  const flapLift=S.flaps==='land'?0.25:0;
   const flapDrag=S.flaps==='land'?0.06:0;
   const gearDrag=S.gearDown?0.018:0; // gear up = faster cruise
   // stall / mush
   const mush=Math.min(1,Math.max(0,(stallV+4-speed)/12));
-  let CL=trim+aoa*4.2+flapLift;
+  // flaps add camber lift that fades out with speed, so the wing genuinely stalls slower with flaps down
+  const flapCamber=flapLift*Math.min(1,Math.max(0,(stallV+8-speed)/14));
+  let CL=trim+aoa*4.2+flapCamber;
   if(aoa>aoaMax)CL*=Math.max(.12,1-(aoa-aoaMax)*3.2);
   CL*=(1-mush*.55);
   CL=Math.max(-1.2,Math.min(1.6,CL));
@@ -481,7 +483,8 @@ function step(dt){
   // angular dynamics (body frame)
   // pitch: one clean model — elevator + AoA trim toward a small positive angle of attack,
   // plus weathervane stability and damping. No competing altitude/attitude-hold hacks.
-  const aoaTrim=0.12; // hands-off trim AoA (~7°): the airframe naturally wants to sit here
+  const aoaTrim=-0.12; // hands-off trim AoA (~-7°): matches the AoA where lift balances weight at cruise,
+  // so the airframe holds altitude hands-off instead of climbing into a stall
   // pitch: elevator + aerodynamic damping (grows with speed) — one clean model
   const pitchDamp=4+speed*0.05;
   let tOx=pitch*3.0-S.omega.x*pitchDamp;
@@ -491,27 +494,38 @@ function step(dt){
   if(!onRw&&aoa>aoaMax)tOx-=(aoa-aoaMax)*6.0*Math.min(1,speed/STALL_V);
   // dive recovery: in a steep descent the airflow from below pitches the nose back up
   if(!onRw&&speed>15&&flightPath<-0.14)tOx+=Math.min(2.0,(-flightPath-0.14)*8);
-  // hands-off stability: attitude hold + vertical speed damping (only without input,
-  // only when roughly upright — don't fight extreme attitudes like dives or loops)
+  // hands-off stability: vertical speed damping (only without input, only when roughly
+  // upright — don't fight extreme attitudes like dives or loops). The attitude-hold term was
+  // removed: with the corrected trim AoA it fought the aero model and drove a hands-off climb.
   const pitchAngle=Math.asin(Math.max(-1,Math.min(1,fwdV.y)));
   if(!onRw&&speed>15&&Math.abs(pitchAngle)<0.7&&flightPath<0){
-    const inputDamping=pitch===0?1:0.35;
-    tOx+=-pitchAngle*2.5*inputDamping;
     // vertical speed damping: only when the airframe is aligned with the flight path
     // (a diving plane has huge geometric vs but healthy AoA — it should NOT be pulled out)
-    if(Math.abs(aoa)<0.5)tOx+=Math.max(-1.5,Math.min(1.5,-S.vel.y*0.3))*Math.min(1,speed/STALL_V);
+    if(pitch===0&&Math.abs(aoa)<0.5&&S.vel.y<0)tOx+=Math.max(-8,Math.min(8,-S.vel.y*2.0))*Math.min(1,speed/STALL_V);
+    if(pitch===0&&S.vel.y<0.8)tOx+=Math.min(12,(0.8-S.vel.y)*4.0*Math.max(0,Math.min(1,(speed-58)/24)));
   }
   // speed stability: faster than trim speed = more lift = nose rises; the airframe
   // naturally settles toward a hands-off trim speed instead of diverging
-  if(!onRw&&speed>STALL_V*2.0)tOx-=(speed-STALL_V*2.0)*0.03*Math.min(1,speed/60);
+  if(!onRw&&speed>STALL_V*2.0)tOx-=(speed-STALL_V*2.0)*0.02*Math.min(1,speed/60);
   // rudder: works on the ground via wheel steering (below) and in the air; yaw damping keeps it from over-rotating
   let tOy=-yaw*(onRw?0.9:0.55)*Math.max(eff,0.3)-S.omega.y*(onRw?2:1.2);
+  // yaw weathervane (vertical tail): the airflow yaws the nose into relative wind,
+  // killing persistent crab/sideslip instead of sliding sideways through the air
+  if(!onRw&&speed>10){
+    const beta=Math.atan2(-vDir.dot(rightV),Math.max(0.05,vDir.dot(fwdV))); // + = airflow from the right
+    tOy+=beta*1.2*Math.min(1,speed/STALL_V);
+  }
   // coordinated flight: bank couples into turn rate, turn couples back into bank (no slipping around)
   let tOz=onRw?0:-roll*3.6*eff-S.omega.z*rollDamp;
   if(!onRw&&speed>20){
     const coord=Math.min(1,speed/60);
-    tOy+=-S.omega.z*0.5*coord;          // established turn keeps itself going
-    tOz+=S.omega.y*1.2*coord;           // turning builds bank naturally
+    tOy+=-S.omega.z*0.35*coord;         // established turn keeps itself going (weakened so residual bank unwinds)
+    tOz+=S.omega.y*0.8*coord;           // turning builds bank naturally
+  }
+  // dihedral roll stability: hands-off, the airframe self-levels toward wings-level
+  if(!onRw&&roll===0){
+    const bankAngle=Math.asin(Math.max(-1,Math.min(1,rightV.y))); // + = right wing up
+    tOz+=-bankAngle*1.5*Math.min(1,speed/STALL_V);
   }
   const sm=1-Math.exp(-5*dt);
   S.omega.x+=(tOx-S.omega.x)*sm;
@@ -647,8 +661,9 @@ function step(dt){
   // camera
   if(S.cam===0){
     const target=new THREE.Vector3(0,3.4,12.5).applyQuaternion(S.quat).add(S.pos);
-    camera.position.lerp(target,1-Math.exp(-6*dt));
-    camera.lookAt(S.pos.clone().addScaledVector(fwdV,6).add(new THREE.Vector3(0,1.2,0)));
+    camera.position.lerp(target,1-Math.exp(-14*dt)); // tight follow: no 3-10m lag behind the plane
+    camera.up.copy(upV); // inherit aircraft roll so banked turns look right instead of horizon-locked
+    camera.lookAt(S.pos.clone().addScaledVector(fwdV,6).addScaledVector(upV,1.2));
   }else{
     camera.position.copy(new THREE.Vector3(0,.85,-.6).applyQuaternion(S.quat).add(S.pos));
     camera.lookAt(S.pos.clone().addScaledVector(fwdV,30).add(new THREE.Vector3(0,.4,0)));
