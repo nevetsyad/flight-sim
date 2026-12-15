@@ -665,6 +665,7 @@ function step(dt){
     camera.up.copy(upV); // inherit aircraft roll so banked turns look right instead of horizon-locked
     camera.lookAt(S.pos.clone().addScaledVector(fwdV,6).addScaledVector(upV,1.2));
   }else{
+    camera.up.set(0,1,0); // chase cam copies aircraft up; don't leave that roll stuck here
     camera.position.copy(new THREE.Vector3(0,.85,-.6).applyQuaternion(S.quat).add(S.pos));
     camera.lookAt(S.pos.clone().addScaledVector(fwdV,30).add(new THREE.Vector3(0,.4,0)));
   }
