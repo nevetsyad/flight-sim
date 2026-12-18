@@ -106,14 +106,15 @@ export function obstacleCollision(x, y, z) {
 }
 
 // Light single. q*CL is an acceleration: SM is wing area / mass.
-// Cruise ~110 kt at 75% power, 1g stall ~55 kt clean / ~48 kt with flaps.
+// Light single, tuned punchy: cruise ~135 kt at 75% power, dive top speed ~165 kt,
+// 1g stall ~50 kt clean / ~44 kt with flaps.
 const RHO = 1.225, SM = 0.014;
-const CL0 = 0.20, CLA = 4.8, AOA_TRIM = 0.0327;
-export const AOA_STALL = 0.26, AOA_STALL_FLAP = 0.29;
+const CL0 = 0.20, CLA = 4.8, AOA_TRIM = 0.012; // low trim AoA => level flight settles at a higher speed
+export const AOA_STALL = 0.30, AOA_STALL_FLAP = 0.36;
 const AOA_WARNING_MARGIN = 0.03;
-const FLAP_CL = 0.30;
+const FLAP_CL = 0.34;
 const CD0 = 0.057, CDI = 0.06;
-const THRUST_MAX = 4.2; // m/s^2, about 0.4 g
+const THRUST_MAX = 7.0; // m/s^2, about 0.7 g — excess thrust for climb and speed
 const ROTATE_V = 38.6;  // 75 kt
 const STALL_V = 28.3, GEAR = 1.05, BELLY = 0.58, FUEL_MAX = 250;
 const FUEL_RATE = 0.185; // full throttle: ~22 min; 75% is ~30 min
@@ -291,7 +292,7 @@ export function createFlightSim(doc, fx = {}) {
     if (aoa > aoaMax) sep = Math.min(1, (aoa - aoaMax) * 4);
     else if (aoa < -aoaMax) sep = Math.min(1, (-aoaMax - aoa) * 4);
     if (sep > 0) CL *= 1 - 0.75 * sep;
-    CL = Math.max(-1.6, Math.min(1.9, CL));
+    CL = Math.max(-1.6, Math.min(2.3, CL));
 
     const q = 0.5 * RHO * speed * speed * SM; // dynamic pressure * S/m
     const lift = q * CL;
@@ -300,7 +301,7 @@ export function createFlightSim(doc, fx = {}) {
     if (S.throttle > 0.01 && S.fuel > 0) S.fuel = Math.max(0, S.fuel - dt * S.throttle * FUEL_RATE);
     if (S.fuel <= 0 && !S.warnedFuelOut) { S.warnedFuelOut = true; msg('⛽ FUEL OUT — gliding!'); setTimeout(() => { if (!S.crashed) msg(''); }, 2500); }
     const engineOut = S.fuel <= 0 || S.propBroken;
-    const thrust = engineOut ? 0 : S.throttle * THRUST_MAX * (S.onGround ? 1 : Math.max(0.42, 1 - speed / 130));
+    const thrust = engineOut ? 0 : S.throttle * THRUST_MAX * (S.onGround ? 1 : Math.max(0.5, 1 - speed / 200));
     // ground effect: extra lift when close to the surface
     const ghNow = groundHeight(S.pos.x, S.pos.z);
     const hAbove = Math.max(0.1, S.pos.y - ghNow - GEAR);

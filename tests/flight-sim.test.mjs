@@ -27,7 +27,7 @@ check('chase camera levels horizon and cockpit camera follows bank',
   cameraPresent.indexOf('camera.up.set(0,1,0)') < cameraPresent.indexOf('camera.up.copy(up)') &&
   cameraPresent.includes('chase view keeps a world-level horizon') && cameraPresent.includes('cockpit view banks with the aircraft'));
 check('help states the flight envelope and runway pattern cues',
-  page.includes('Cruise is about 110 kts') && page.includes('55 kts clean / 48 kts with landing flaps') && page.includes('Two crossing runways') && page.includes('downwind, base, and final'));
+  page.includes('Cruise is about 145 kts') && page.includes('50 kts clean / 42 kts with landing flaps') && page.includes('Two crossing runways') && page.includes('downwind, base, and final'));
 check('field defines two usable crosswind runways', RUNWAYS.length===2 && runwayAt(100,100)?.id==='09/27' && runwayAt(0,180)?.id==='36/18');
 check('rendered scenery uses shared runway, tree, and hangar data',
   page.includes('RUNWAYS, HANGARS, TREE_OBSTACLES') && page.includes('papiWhiteCount') && page.includes('updatePapis()') && page.includes('papiLamps'));
@@ -120,8 +120,17 @@ const cruiseY = api.S.pos.y;
 for (let i = 0; i < 20 * 60; i++) { api.step(1 / 60); nowMs += 16.7; }
 const cruiseKt = api.S.vel.length() * 1.94384;
 api.WIND.baseSpeed = 4;
-check('75% power cruises near 110 kt', Math.abs(api.S.pos.y - cruiseY) < 40 && cruiseKt > 100 && cruiseKt < 125 && !api.S.crashed,
+check('75% power cruises near 145 kt', Math.abs(api.S.pos.y - cruiseY) < 40 && cruiseKt > 132 && cruiseKt < 160 && !api.S.crashed,
   `${cruiseKt.toFixed(0)} kt, Δalt ${((api.S.pos.y - cruiseY) * 3.28).toFixed(0)} ft`);
+
+// 6b) top speed: full power in a dive builds well past the old ~125 kt ceiling
+api.reset(); api.WIND.baseSpeed = 0;
+api.S.pos.set(0, 2500, 0); api.S.vel.set(0, -12, -70); api.S.onGround = false;
+api.S.throttle = 1; api.S.gearDown = false;
+let vmax = 0;
+for (let i = 0; i < 90 * 60; i++) { api.step(1 / 60); nowMs += 16.7; vmax = Math.max(vmax, api.S.vel.length()); }
+check('full power dive reaches high speed', vmax * 1.94384 > 150, `vmax ${(vmax * 1.94384).toFixed(0)} kts`);
+api.WIND.baseSpeed = 4;
 
 // ---- NEW FEATURE TESTS ----
 
@@ -165,7 +174,7 @@ const stallClean = oneGStallKt(false);
 const stallFlaps = oneGStallKt(true);
 api.WIND.baseSpeed = 4;
 check('flaps lower the 1g stall by at least 5 kt',
-  stallClean >= 50 && stallClean <= 60 && stallFlaps >= 42 && stallFlaps <= 52 && stallClean - stallFlaps >= 5,
+  stallClean >= 48 && stallClean <= 60 && stallFlaps >= 40 && stallFlaps <= 52 && stallClean - stallFlaps >= 5,
   `clean ${stallClean} kt, flaps ${stallFlaps} kt`);
 
 // 9) gear drag difference: compare speeds at matched altitude during the
@@ -183,6 +192,7 @@ check('gear up is faster (less drag)', spdGearUp > spdGearDown,
 
 // 10) gentle wheels-up landing survives + prop breaks + no takeoff after
 api.reset();
+api.WIND.baseSpeed = 0; // isolate the landing from leftover wind
 api.S.gearDown = false;
 api.S.pos.set(0, 20, 0); // over flat runway
 api.S.vel.set(0, -1, -50); // gentle descent, forward flight
@@ -198,6 +208,7 @@ for (let i = 0; i < 30 * 60; i++) {
   if (!api.S.onGround && !api.S.crashed) { tookOffAfterBreak = true; break; }
 }
 check('no takeoff after prop broken', !tookOffAfterBreak);
+api.WIND.baseSpeed = 4;
 
 // 11) harsh wheels-up landing crashes
 api.reset();
@@ -511,12 +522,15 @@ function crosswindRoll(dir, pilot) {
   api.WIND.baseSpeed = 10;
   api.WIND.baseDir = dir;
   api.S.throttle = 1;
-  let maxX = 0;
-  for (let i = 0; i < 14 * 60; i++) {
+  let maxX = 0, at70 = -1;
+  for (let i = 0; i < 20 * 60; i++) {
     const yaw = pilot ? Math.max(-1, Math.min(1, api.S.pos.x * 0.08 + api.S.vel.x * 0.2)) : 0;
     api.step(1 / 60, { pitch: 0, roll: 0, yaw });
     maxX = Math.max(maxX, Math.abs(api.S.pos.x));
-    if (api.S.vel.length() * 1.94384 >= 70) break;
+    // The stronger engine reaches 70 kt sooner, so drift is measured over a
+    // fixed window after reach-speed instead of the whole roll.
+    if (at70 < 0 && api.S.vel.length() * 1.94384 >= 70) at70 = i;
+    if (at70 >= 0 && i >= at70 + 6 * 60) break;
   }
   return { maxX, ias: api.S.vel.length() * 1.94384, onGround: api.S.onGround };
 }

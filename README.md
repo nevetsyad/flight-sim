@@ -17,7 +17,7 @@ Play at <https://nevetsyad.github.io/flight-sim/> or serve `index.html` locally.
 
 Takeoff: hold throttle, then hold **S/↓** to rotate near 75 kt. Throttle alone will not lift the plane off the runway.
 
-Cruise is about 110 kt. Stall is about 55 kt clean / 48 kt with landing flaps. The two crossing runways have edge lights and PAPI; the HUD calls downwind, base, and final.
+Cruise is about 145 kt. Stall is about 50 kt clean / 42 kt with landing flaps. The two crossing runways have edge lights and PAPI; the HUD calls downwind, base, and final.
 
 ## Tests
 
