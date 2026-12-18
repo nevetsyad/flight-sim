@@ -6,10 +6,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:'Courier New',monospace;}
-  #c{display:block}
+  #c{display:block;touch-action:none}
   .panel{position:fixed;background:rgba(0,10,4,.55);border:1px solid rgba(0,255,140,.35);color:#7dffb8;padding:10px 14px;border-radius:8px;font-size:15px;line-height:1.5;text-shadow:0 0 6px rgba(0,255,140,.5);pointer-events:none;user-select:none}
   #hudL{left:14px;top:14px;min-width:150px}
-  #hudR{right:14px;top:14px;text-align:right;min-width:120px}
+  #hudR{right:14px;top:14px;text-align:right;min-width:160px}
   #warn{left:50%;top:16%;transform:translateX(-50%);font-size:26px;font-weight:bold;color:#ff5555;border-color:rgba(255,80,80,.6);display:none;text-shadow:0 0 10px rgba(255,60,60,.8)}
   #msg{left:50%;top:40%;transform:translateX(-50%);font-size:22px;display:none;text-align:center}
   #help{left:50%;top:50%;transform:translate(-50%,-50%);font-size:14px;max-width:430px}
@@ -18,6 +18,21 @@
   #thrBar{position:absolute;bottom:0;left:0;width:100%;background:linear-gradient(0deg,#0f8,#7dffb8);border-radius:0 0 6px 6px;height:0%}
   #err{left:50%;bottom:14px;transform:translateX(-50%);display:none;color:#ff9;border-color:rgba(255,255,150,.5);max-width:80%}
   .lbl{opacity:.65;font-size:11px;letter-spacing:1px}
+  #hPattern{font-size:12px;white-space:nowrap}
+  #flightInstruments{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;color:#7dffb8;text-align:center;pointer-events:none;user-select:none;text-shadow:0 0 5px rgba(0,255,140,.5)}
+  .flightInstrument{display:flex;flex-direction:column;align-items:center;gap:4px;padding:7px 9px;border:1px solid rgba(0,255,140,.35);border-radius:8px;background:rgba(0,10,4,.55);font-size:12px}
+  #attitudeIndicator{position:relative;width:96px;height:96px;border:2px solid #b8ffe0;border-radius:50%;overflow:hidden;background:#287ca9;box-shadow:0 0 8px rgba(0,255,140,.25)}
+  #aiHorizon{position:absolute;left:50%;top:50%;width:240%;height:240%;background:linear-gradient(to bottom,#398fbd 0%,#83c6d8 50%,#98784e 50%,#473625 100%);transform:translate(-50%,-50%);transform-origin:center;transition:transform .06s linear}
+  #aiHorizon::after{content:"";position:absolute;left:0;right:0;top:50%;height:2px;background:#fff;box-shadow:0 0 3px #102}
+  #aiAircraft{position:absolute;left:50%;top:50%;width:54px;height:12px;transform:translate(-50%,-50%)}
+  #aiAircraft::before,#aiAircraft::after{content:"";position:absolute;top:4px;width:21px;height:3px;background:#ffe27d;border:1px solid #28220d}
+  #aiAircraft::before{right:calc(50% + 4px);border-radius:3px 0 0 3px}
+  #aiAircraft::after{left:calc(50% + 4px);border-radius:0 3px 3px 0}
+  #aiAircraft span{position:absolute;left:50%;top:1px;width:7px;height:7px;transform:translateX(-50%);border:2px solid #ffe27d;border-radius:50%;background:#3338}
+  #slipTrack{position:relative;width:92px;height:16px;border:1px solid #b8ffe0;border-radius:10px;background:linear-gradient(90deg,#264f39,#182c24 50%,#264f39);box-shadow:inset 0 0 4px #000}
+  #slipCenter{position:absolute;left:50%;top:2px;height:10px;border-left:1px solid rgba(255,255,255,.7)}
+  #slipBall{position:absolute;left:50%;top:2px;width:12px;height:12px;transform:translateX(-50%);border-radius:50%;background:#ffe27d;box-shadow:0 0 4px #000;transition:left .06s linear}
+  @media(max-width:600px){#flightInstruments{bottom:10px;gap:5px}.flightInstrument{padding:5px}#attitudeIndicator{width:72px;height:72px}#slipTrack{width:66px}#thrWrap{right:8px;bottom:8px;height:100px}}
 </style>
 </head>
 <body>
@@ -28,6 +43,7 @@
   <div class="lbl">V/S fpm</div><div id="hVs">0</div>
   <div class="lbl">FUEL gal</div><div id="hFuel">100%</div>
   <div class="lbl">WIND</div><div id="hWind">0 kts</div>
+  <div class="lbl">AOA</div><div id="hAoa">+0.0°</div>
 </div>
 <div class="panel" id="hudR">
   <div class="lbl">HDG</div><div id="hHdg">000</div>
@@ -35,9 +51,21 @@
   <div class="lbl">CAM</div><div id="hCam">CHASE</div>
   <div class="lbl">FLAPS</div><div id="hFlaps">UP</div>
   <div class="lbl">GEAR</div><div id="hGear">DOWN</div>
+  <div class="lbl">PATTERN</div><div id="hPattern">ON GROUND</div>
 </div>
 <div class="panel" id="warn">STALL</div>
 <div class="panel" id="msg"></div>
+<div id="flightInstruments" aria-label="Flight instruments">
+  <div class="flightInstrument" aria-label="Attitude indicator">
+    <div class="lbl">ATTITUDE</div>
+    <div id="attitudeIndicator"><div id="aiHorizon"></div><div id="aiAircraft"><span></span></div></div>
+  </div>
+  <div class="flightInstrument" aria-label="Sideslip indicator">
+    <div class="lbl">SLIP</div>
+    <div id="slipTrack"><div id="slipCenter"></div><div id="slipBall"></div></div>
+    <div id="hSlip">+0.0°</div>
+  </div>
+</div>
 <div class="panel" id="help">
   <b>QWEN WINGS</b> — flight sim demo<br><br>
   <b>&uarr; / W</b> nose down &nbsp;&nbsp; <b>&darr; / S</b> nose up<br>
@@ -45,8 +73,10 @@
   <b>Q / E</b> rudder left / right<br>
   <b>Shift / Ctrl</b> throttle up/down &nbsp;&nbsp; <b>Space</b> wheel brakes<br>
   <b>F</b> flaps (off/land) &nbsp;&nbsp; <b>G</b> gear up/down<br>
+  <b>Mouse</b> click-drag on the canvas to pitch/roll; release to center. <b>Gamepad</b> left stick pitch/roll, right-stick X rudder.<br>
   <b>C</b> camera &nbsp; <b>R</b> reset &nbsp; <b>P</b> pause &nbsp; <b>M</b> sound &nbsp; <b>H</b> hide help<br><br>
-  Takeoff: hold Shift for full throttle, pull back (S/↓) at ~75 kts. Mind the stall speed.<br>
+  Takeoff: hold Shift for full throttle, pull back (S/↓) at ~75 kts. Cruise is about 110 kts; stall is about 55 kts clean / 48 kts with landing flaps.<br>
+  Two crossing runways have edge lights and PAPI; follow the HUD's downwind, base, and final callouts.<br>
   Watch the wind — it affects takeoff and landing. Fuel burns with throttle; when dry, you're gliding.<br>
   Gear down = more drag but needed for normal landings. Wheels-up landing? Only if it's *perfectly* gentle.<br>
   Have fun! 💻
@@ -59,6 +89,8 @@
 </script>
 <script type="module">
 import * as THREE from 'three';
+import { createFlightSim, terrainHeight, hash2, RW, RUNWAYS, HANGARS, TREE_OBSTACLES, papiWhiteCount } from './src/sim.js';
+import { pointerStick, gamepadStick } from './src/controls.js';
 
 window.addEventListener('error', e=>{
   const d=document.getElementById('err');
@@ -66,27 +98,6 @@ window.addEventListener('error', e=>{
 });
 
 const $=id=>document.getElementById(id);
-
-// ---------------- noise & terrain ----------------
-function hash2(x,y){const n=Math.sin(x*127.1+y*311.7)*43758.5453;return n-Math.floor(n);}
-function vnoise(x,y){
-  const xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi;
-  const u=xf*xf*(3-2*xf),v=yf*yf*(3-2*yf);
-  const a=hash2(xi,yi),b=hash2(xi+1,yi),c=hash2(xi,yi+1),d=hash2(xi+1,yi+1);
-  return a*(1-u)*(1-v)+b*u*(1-v)+c*(1-u)*v+d*u*v;
-}
-function smoothstep(a,b,x){x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x);}
-function terrainHeight(x,z){
-  let h=vnoise(x/1100,z/1100)*170+vnoise(x/380,z/380)*45+vnoise(x/120,z/120)*10-38;
-  if(h<0)h=0;
-  const d=Math.hypot(x,z);
-  return h*smoothstep(260,750,d); // flat around the airfield
-}
-const RW={hw:18,len:210}; // runway half-width / half-length
-function groundHeight(x,z){
-  if(Math.abs(x)<=RW.hw&&Math.abs(z)<=RW.len)return 0;
-  return terrainHeight(x,z);
-}
 
 // ---------------- renderer / scene ----------------
 const canvas=$('c');
@@ -127,46 +138,73 @@ scene.add(sun);
   scene.add(new THREE.Mesh(g,new THREE.MeshLambertMaterial({vertexColors:true})));
 }
 
-// runway + markings
+// Two crosswind strips share markings and lighting; layout also comes from the sim.
+const papiLamps=[];
 {
-  const rw=new THREE.Mesh(new THREE.PlaneGeometry(RW.hw*2,RW.len*2),
-    new THREE.MeshLambertMaterial({color:0x3b3f45}));
-  rw.rotation.x=-Math.PI/2;rw.position.y=0.06;scene.add(rw);
+  const pavement=new THREE.MeshLambertMaterial({color:0x3b3f45});
   const mark=new THREE.MeshBasicMaterial({color:0xdddddd});
-  for(let z=-RW.len+18;z<=RW.len-18;z+=36){
-    const d=new THREE.Mesh(new THREE.PlaneGeometry(1.2,10),mark);
-    d.rotation.x=-Math.PI/2;d.position.set(0,0.1,z);scene.add(d);
-  }
-  for(const s of[-1,1])for(let i=-3;i<=3;i++){
-    if(i===0)continue;
-    const b=new THREE.Mesh(new THREE.PlaneGeometry(2.4,14),mark);
-    b.rotation.x=-Math.PI/2;b.position.set(i*4.5,0.1,s*(RW.len-10));scene.add(b);
+  const edgeMat=new THREE.MeshBasicMaterial({color:0xfff0b8});
+  const lampGeo=new THREE.SphereGeometry(.42,8,6);
+  const papiGeo=new THREE.SphereGeometry(.65,8,6);
+  const putFlat=(geometry,material,x,y,z)=>{
+    const mesh=new THREE.Mesh(geometry,material);mesh.rotation.x=-Math.PI/2;mesh.position.set(x,y,z);scene.add(mesh);return mesh;
+  };
+  for(const r of RUNWAYS){
+    const dims=r.axis==='z'?[r.hw*2,r.len*2]:[r.len*2,r.hw*2];
+    putFlat(new THREE.PlaneGeometry(...dims),pavement,r.x,.06,r.z);
+    for(let d=-r.len+18;d<=r.len-18;d+=36){
+      const g=r.axis==='z'?new THREE.PlaneGeometry(1.2,10):new THREE.PlaneGeometry(10,1.2);
+      putFlat(g,mark,r.x+(r.axis==='x'?d:0),.1,r.z+(r.axis==='z'?d:0));
+    }
+    for(const end of[-1,1])for(let i=-3;i<=3;i++){
+      if(i===0)continue;
+      const g=r.axis==='z'?new THREE.PlaneGeometry(2.4,14):new THREE.PlaneGeometry(14,2.4);
+      const x=r.axis==='z'?r.x+i*4.5:r.x+end*(r.len-10);
+      const z=r.axis==='z'?r.z+end*(r.len-10):r.z+i*4.5;
+      putFlat(g,mark,x,.1,z);
+    }
+    // White edge lights outline each strip in low visibility.
+    for(const side of[-1,1])for(let d=-r.len;d<=r.len;d+=30){
+      const x=r.axis==='z'?r.x+side*(r.hw+2):r.x+d;
+      const z=r.axis==='z'?r.z+d:r.z+side*(r.hw+2);
+      const lamp=new THREE.Mesh(lampGeo,edgeMat);lamp.position.set(x,.48,z);scene.add(lamp);
+    }
+    // Four-lamp PAPI at each threshold; colors update to the aircraft's glide angle.
+    for(const end of[-1,1]){
+      const centerX=r.axis==='z'?r.x-end*(r.hw+15):r.x+end*(r.len+18);
+      const centerZ=r.axis==='z'?r.z+end*(r.len+18):r.z+end*(r.hw+15);
+      const lights=[];
+      for(let i=0;i<4;i++){
+        const spread=(i-1.5)*2.1;
+        const lamp=new THREE.Mesh(papiGeo,new THREE.MeshBasicMaterial({color:0xff3322}));
+        lamp.position.set(centerX+(r.axis==='z'?spread:0),1.25,centerZ+(r.axis==='x'?spread:0));
+        scene.add(lamp);lights.push(lamp);
+      }
+      papiLamps.push({runway:r,end,lights});
+    }
   }
 }
 
 // trees (instanced)
 {
-  const N=1400;
+  const N=TREE_OBSTACLES.length;
   const im=new THREE.InstancedMesh(new THREE.ConeGeometry(3.2,13,6),
     new THREE.MeshLambertMaterial({color:0x244d1e}),N);
-  const m=new THREE.Matrix4();let placed=0;
-  let seed=1234;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647;};
-  while(placed<N){
-    const x=(rnd()*2-1)*4200,z=(rnd()*2-1)*4200;
-    const h=terrainHeight(x,z);
-    if(h<6||h>95)continue;
-    m.makeTranslation(x,h+5.5,z);im.setMatrixAt(placed,m);placed++;
+  const m=new THREE.Matrix4();
+  for(let i=0;i<N;i++){
+    const tree=TREE_OBSTACLES[i];
+    m.makeTranslation(tree.x,tree.ground+5.5,tree.z);im.setMatrixAt(i,m);
   }
-  im.count=placed;scene.add(im);
+  im.count=N;scene.add(im);
 }
 
 // a few hangars near the field
 {
   const matA=new THREE.MeshLambertMaterial({color:0x8a2f2f});
   const matB=new THREE.MeshLambertMaterial({color:0x9aa3ab});
-  [[46,-60,18,10,26],[46,-20,18,10,26],[-52,40,22,12,30]].forEach(([x,z,w,h,d],i)=>{
-    const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),i%2?matA:matB);
-    b.position.set(x,h/2,z);scene.add(b);
+  HANGARS.forEach((hangar,i)=>{
+    const b=new THREE.Mesh(new THREE.BoxGeometry(hangar.width,hangar.height,hangar.depth),i%2?matA:matB);
+    b.position.set(hangar.x,hangar.height/2,hangar.z);scene.add(b);
   });
 }
 
@@ -242,38 +280,108 @@ const prop=new THREE.Group();
 }
 scene.add(plane);
 
-// ---------------- helpers ----------------
-const fwdV=new THREE.Vector3(),upV=new THREE.Vector3(),rightV=new THREE.Vector3(),vDir=new THREE.Vector3();
-function axes(){
-  fwdV.set(0,0,-1).applyQuaternion(S.quat);
-  upV.set(0,1,0).applyQuaternion(S.quat);
-  rightV.set(1,0,0).applyQuaternion(S.quat);
+// ---------------- sim (shared with tests) + presentation ----------------
+function msg(t){const el=$('msg');el.textContent=t;el.style.display=t?'block':'none';}
+function snapCam(){
+  const fwd=new THREE.Vector3(0,0,-1).applyQuaternion(S.quat);
+  const up=new THREE.Vector3(0,1,0).applyQuaternion(S.quat);
+  if(S.cam===0){
+    camera.position.copy(S.pos).add(new THREE.Vector3(0,3.4,12.5).applyQuaternion(S.quat));
+    camera.up.set(0,1,0);
+    camera.lookAt(S.pos.clone().addScaledVector(fwd,6).add(new THREE.Vector3(0,1.2,0)));
+  }else{
+    camera.position.copy(S.pos).add(new THREE.Vector3(0,.85,-.6).applyQuaternion(S.quat));
+    camera.up.copy(up);
+    camera.lookAt(S.pos.clone().addScaledVector(fwd,30).add(new THREE.Vector3(0,.4,0)));
+  }
 }
-const msgEl=$('msg');
-function msg(t){msgEl.textContent=t;msgEl.style.display=t?'block':'none';}
-
-// ---------------- state ----------------
-const keys={};
-const STALL_V=31,GEAR=1.05,BELLY=0.58,FUEL_MAX=250;
-const WIND={baseDir:Math.PI*0.25,baseSpeed:4,gustT:0}; // wind state declared early so reset() can touch it
-const S={pos:new THREE.Vector3(),vel:new THREE.Vector3(),quat:new THREE.Quaternion(),
-  omega:new THREE.Vector3(),throttle:0,onGround:true,crashed:false,pause:false,cam:0,muted:false,
-  fuel:FUEL_MAX,gearDown:true,flaps:'off',propBroken:false,rotated:false};
-function reset(){
-  for(const k of Object.keys(keys))keys[k]=false;
-  S.pos.set(0,GEAR,RW.len-45);S.vel.set(0,0,0);S.quat.identity();S.omega.set(0,0,0);
-  S.throttle=0;S.onGround=true;S.crashed=false;S.fuel=FUEL_MAX;
-  S.gearDown=true;S.gearAnim=1;S.flaps='off';S.propBroken=false;S.warnedFuelOut=false;S.rotated=false;
-  $('hFlaps').textContent='OFF';$('hGear').textContent='DOWN';$('hFuel').textContent='100%';$('hThr').textContent='0%';$('thrBar').style.height='0%';
-  $('warn').textContent='STALL';$('warn').style.display='none';
-  WIND.gustT=0; // deterministic wind phase on reset
-  prop.visible=true; // reset restores broken blades visually too
-  msg('');
+function updatePapis(){
+  const fwd=new THREE.Vector3(0,0,-1).applyQuaternion(S.quat);
+  for(const papi of papiLamps){
+    const r=papi.runway;
+    const along=r.axis==='z'?S.pos.z-r.z:S.pos.x-r.x;
+    const across=r.axis==='z'?S.pos.x-r.x:S.pos.z-r.z;
+    const ahead=papi.end*along-r.len;
+    const approach=r.axis==='z'?new THREE.Vector3(0,0,-papi.end):new THREE.Vector3(-papi.end,0,0);
+    let whites=2; // default indication when not on this approach
+    if(ahead>0&&ahead<1400&&Math.abs(across)<600&&fwd.dot(approach)>0.5){
+      const agl=Math.max(0,S.pos.y-terrainHeight(S.pos.x,S.pos.z));
+      const slope=Math.atan2(agl,Math.max(1,ahead))*180/Math.PI;
+      whites=papiWhiteCount(slope);
+    }
+    for(let i=0;i<4;i++)papi.lights[i].material.color.set(i<whites?0xffffff:0xff3322);
+  }
 }
-function snapCam(){axes();camera.position.copy(S.pos).add(new THREE.Vector3(0,3.4,12.5).applyQuaternion(S.quat));camera.lookAt(S.pos.clone().addScaledVector(fwdV,6).add(new THREE.Vector3(0,1.2,0)));} // matches the chase-cam target exactly: no camera drift at start
-reset();snapCam();
+const fx={
+  onReset(){prop.visible=true;},
+  dustPuff: pos=>dustPuff(pos),
+  spawnSparks: pos=>spawnSparks(pos),
+  screech: ()=>screech(),
+  beacon(gustT){
+    if(!scene.userData.beacon)return;
+    const b=scene.userData.beacon;
+    const pulse=0.5+0.5*Math.sin(gustT*3);
+    b.glow.material.opacity=0.25+pulse*0.4;
+    b.glow.scale.setScalar(5+pulse*3);
+  },
+  presentCrashed(dt){
+    plane.position.copy(S.pos);plane.quaternion.copy(S.quat);
+    updateDust(dt);updateSparks(dt);
+  },
+  present({dt,speed,engineOut,fwd,up}){
+    for(const w of gearMeshes){
+      const ext=S.gearAnim;
+      w.mesh.position.y=w.baseY+(1-ext)*0.5; // retract: wheels + struts tuck UP under the wing (no more sink-then-vanish)
+      w.mesh.visible = ext > 0.01;
+    }
+    if(!S.propBroken)prop.rotation.z+=(6+S.throttle*55+speed*.15)*dt;
+    plane.position.copy(S.pos);plane.quaternion.copy(S.quat);
+    updatePapis();
+    // engine sound reflects fuel state + broken prop
+    if(actx&&again){
+      const f=50+S.throttle*95+speed*.25;
+      osc.frequency.value=f;osc2.frequency.value=f*0.5+3;
+      const g=(S.muted||S.crashed||engineOut)?0:0.035+S.throttle*0.075+(S.onGround?0.02:0);
+      again.gain.value+=(g-again.gain.value)*Math.min(1,dt*8);
+    }
+    updateDust(dt);updateSparks(dt);
+    if(S.cam===0){
+      const target=new THREE.Vector3(0,3.4,12.5).applyQuaternion(S.quat).add(S.pos);
+      camera.position.lerp(target,1-Math.exp(-14*dt)); // tight follow: no 3-10m lag behind the plane
+      camera.up.set(0,1,0); // chase view keeps a world-level horizon
+      camera.lookAt(S.pos.clone().addScaledVector(fwd,6).addScaledVector(up,1.2));
+    }else{
+      camera.up.copy(up); // cockpit view banks with the aircraft
+      camera.position.copy(new THREE.Vector3(0,.85,-.6).applyQuaternion(S.quat).add(S.pos));
+      camera.lookAt(S.pos.clone().addScaledVector(fwd,30).add(new THREE.Vector3(0,.4,0)));
+    }
+  },
+};
+const sim=createFlightSim(document, fx);
+const {S, keys, reset, step}=sim;
+snapCam();
 
 // ---------------- input ----------------
+let dragPointerId=null,dragOrigin=null,mouseStick=null;
+canvas.addEventListener('pointerdown',e=>{
+  if(e.button!==0||e.pointerType==='touch')return;
+  e.preventDefault();dragPointerId=e.pointerId;dragOrigin={x:e.clientX,y:e.clientY};mouseStick={pitch:0,roll:0,yaw:0};
+  canvas.setPointerCapture?.(e.pointerId);
+});
+canvas.addEventListener('pointermove',e=>{
+  if(e.pointerId!==dragPointerId||!dragOrigin)return;
+  mouseStick=pointerStick(e.clientX-dragOrigin.x,e.clientY-dragOrigin.y);
+});
+function endPointerDrag(e){
+  if(e.pointerId!==dragPointerId)return;
+  dragPointerId=null;dragOrigin=null;mouseStick=null;
+}
+canvas.addEventListener('pointerup',endPointerDrag);
+canvas.addEventListener('pointercancel',endPointerDrag);
+function externalStick(){
+  if(mouseStick)return mouseStick;
+  try{return gamepadStick(navigator.getGamepads?.())||null;}catch{return null;}
+}
 const HANDLED=new Set(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space',
   'KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','KeyC','KeyR','KeyP','KeyM','KeyH',
   'KeyF','KeyG','ShiftLeft','ShiftRight','ControlLeft','ControlRight']);
@@ -287,10 +395,10 @@ addEventListener('keydown',e=>{
   if(e.code==='KeyM'){S.muted=!S.muted;}
   if(e.code==='KeyH'){const h=$('help');h.style.display=h.style.display==='none'?'block':'none';}
   if(e.code==='KeyF'){S.flaps=S.flaps==='off'?'land':'off';$('hFlaps').textContent=S.flaps.toUpperCase();}
-  if(e.code==='KeyG'){S.gearDown=!S.gearDown;$('hGear').textContent=S.gearDown?'DOWN':'UP';}
+  if(e.code==='KeyG'&&!S.onGround){S.gearDown=!S.gearDown;$('hGear').textContent=S.gearDown?'DOWN':'UP';}
 });
 addEventListener('keyup',e=>keys[e.code]=false);
-addEventListener('blur',()=>{for(const k of Object.keys(keys))keys[k]=false;});
+addEventListener('blur',()=>{for(const k of Object.keys(keys))keys[k]=false;dragPointerId=null;dragOrigin=null;mouseStick=null;});
 
 // ---------------- touchdown FX: screech + dust ----------------
 function screech(){
@@ -372,335 +480,12 @@ function initAudio(){
   }catch(e){}
 }
 
-// ---------------- physics ----------------
-// wind: steady base + slow gusts via value noise (WIND declared in state section)
-function windAt(t){
-  const dirNoise=vnoise(t*0.02,7.3)*0.6-0.3; // slow direction wander ±~17°
-  const spdNoise=vnoise(t*0.05,3.1)*2-1;     // gusts ±2 m/s around base
-  const dir=WIND.baseDir+dirNoise;
-  const spd=Math.max(0,WIND.baseSpeed+spdNoise);
-  return new THREE.Vector3(Math.sin(dir)*spd,0,-Math.cos(dir)*spd);
-}
-function step(dt){
-  if(S.pause)return;
-  if(S.crashed){ // wreck: no control authority — tumble, slide, settle instead of freezing mid-air
-    axes();
-    S.vel.y-=9.81*dt;
-    S.pos.addScaledVector(S.vel,dt);
-    const ghW=groundHeight(S.pos.x,S.pos.z);
-    const wreckClearance=S.gearDown?GEAR:BELLY;
-    if(S.pos.y<=ghW+wreckClearance){S.pos.y=ghW+wreckClearance;if(S.vel.y<0)S.vel.y*=-0.25;
-      S.vel.x*=Math.max(0,1-3*dt);S.vel.z*=Math.max(0,1-3*dt);}
-    S.omega.multiplyScalar(Math.max(0,1-0.8*dt)); // scalar: multiply() would treat the number as a Vector and NaN out
-    const w4c=new THREE.Quaternion(S.omega.x,S.omega.y,S.omega.z,0);
-    const dqc=S.quat.clone().multiply(w4c);
-    S.quat.x+=dqc.x*0.5*dt;S.quat.y+=dqc.y*0.5*dt;S.quat.z+=dqc.z*0.5*dt;S.quat.w+=dqc.w*0.5*dt;
-    S.quat.normalize();
-    plane.position.copy(S.pos);plane.quaternion.copy(S.quat);
-    updateDust(dt);updateSparks(dt);
-    $('hAlt').textContent=Math.round((S.pos.y-(S.gearDown?GEAR:BELLY))*3.28084);
-    $('hVs').textContent=Math.round(S.vel.y*196.85);
-    $('warn').style.display='none';
-    return;
-  }
-  axes();
-
-  // controls
-  const pitch=((keys.KeyS||keys.ArrowDown)?1:0)-((keys.KeyW||keys.ArrowUp)?1:0); // inverted: W/↑ pushes nose down, S/↓ pulls it up
-  const roll=((keys.KeyD||keys.ArrowRight)?1:0)-((keys.KeyA||keys.ArrowLeft)?1:0);
-  const yaw=(keys.KeyE?1:0)-(keys.KeyQ?1:0);
-  if(keys.ShiftLeft||keys.ShiftRight)S.throttle=Math.min(1,S.throttle+dt*.5);
-  if(keys.ControlLeft||keys.ControlRight)S.throttle=Math.max(0,S.throttle-dt*.5);
-
-  WIND.gustT+=dt;
-  const wind=windAt(WIND.gustT);
-  const airVel=S.vel.clone().sub(wind); // aerodynamic velocity = ground vel - wind
-  const speed=airVel.length();
-  vDir.copy(speed>0.5?airVel.clone().divideScalar(speed):fwdV);
-
-  // signed angle of attack (nose above flight path => positive)
-  const aoa=Math.atan2(-vDir.dot(upV),Math.max(0.05,vDir.dot(fwdV)));
-  // flight-path angle: how steeply the velocity vector points up/down (independent of nose attitude)
-  const flightPath=Math.atan2(vDir.y,Math.max(0.05,vDir.dot(fwdV)));
-  const eff=Math.min(1,Math.max(.12,speed/48)); // control effectiveness scales with airspeed
-  const onRw=S.onGround&&Math.abs(S.pos.x)<=RW.hw+4;
-  const onRunway=onRw&&Math.abs(S.pos.z)<=RW.len;
-  const aoaMax=S.flaps==='land'?0.38:0.32; // flaps raise the stall AoA
-  const stallV=S.flaps==='land'?STALL_V*0.8:STALL_V;
-  if(onRunway&&pitch>0&&speed>STALL_V*1.2)S.rotated=true; // require positive elevator to rotate on the runway
-  const trim=Math.min(0.5,Math.max(0,(aoaMax-aoa)*4.2)); // stick-free trim: wing washes out past the balance AoA
-
-  const flapLift=S.flaps==='land'?0.25:0;
-  const flapDrag=S.flaps==='land'?0.06:0;
-  const gearDrag=S.gearDown?0.018:0; // gear up = faster cruise
-  // stall / mush
-  const mush=Math.min(1,Math.max(0,(stallV+4-speed)/12));
-  // flaps add camber lift that fades out with speed, so the wing genuinely stalls slower with flaps down
-  const flapCamber=flapLift*Math.min(1,Math.max(0,(stallV+8-speed)/14));
-  let CL=trim+aoa*4.2+flapCamber;
-  if(aoa>aoaMax)CL*=Math.max(.12,1-(aoa-aoaMax)*3.2);
-  CL*=(1-mush*.55);
-  CL=Math.max(-1.2,Math.min(1.6,CL));
-
-  const q=0.5*1.225*speed*speed*0.04; // dynamic pressure * S/m
-  const lift=q*CL;
-  const drag=q*(0.035+CL*CL*0.042+flapDrag+gearDrag);
-  // fuel burns with throttle; dry = engine quits (glide)
-  if(S.throttle>0.01&&S.fuel>0)S.fuel=Math.max(0,S.fuel-dt*(0.5+S.throttle*1.3));
-  if(S.fuel<=0&&!S.warnedFuelOut){S.warnedFuelOut=true;msg('⛽ FUEL OUT — gliding!');setTimeout(()=>{if(!S.crashed)msg('');},2500);}
-  const engineOut=S.fuel<=0||S.propBroken;
-  const thrust=engineOut?0:S.throttle*18*(S.onGround?1:Math.max(.35,1-speed/260));
-  // ground effect: extra lift when close to the surface
-  const ghNow=groundHeight(S.pos.x,S.pos.z);
-  const hAbove=Math.max(0.1,S.pos.y-ghNow-GEAR);
-  const groundEffect=hAbove<3?1+(3-hAbove)/3*0.5:1; // up to 50% more lift within 3 units
-  const rollDamp=onRw?8:1.5; // wheels keep wings level on the ground; mild damping in air
-
-  const acc=new THREE.Vector3(0,-9.81,0);
-  // lift acts perpendicular to velocity, in the plane of symmetry
-  const liftDir=new THREE.Vector3().crossVectors(rightV,vDir);
-  if(liftDir.lengthSq()<0.04)liftDir.copy(upV);else liftDir.normalize();
-  // Keep the wheels planted on the runway until the pilot rotates. The simplified
-  // lift model gives a sizable trim lift even at zero AoA, so cap it below weight
-  // during a no-input ground roll; positive elevator restores full lift for takeoff.
-  const runwayLift=S.onGround&&!S.rotated?Math.min(lift*groundEffect,9.81*0.82):lift*groundEffect;
-  acc.addScaledVector(liftDir,runwayLift);
-  acc.addScaledVector(vDir,-drag); // drag acts opposite air-relative motion
-  acc.addScaledVector(fwdV,thrust);
-  // wind pushes the airframe (light plane => noticeable drift)
-  acc.add(wind.clone().multiplyScalar(S.onGround?0.08:0.35)); // wind barely shoves a parked/rolling plane; full effect in the air
-  // beacon pulse
-  if(scene.userData.beacon){
-    const b=scene.userData.beacon;
-    const pulse=0.5+0.5*Math.sin(WIND.gustT*3);
-    b.glow.material.opacity=0.25+pulse*0.4;
-    b.glow.scale.setScalar(5+pulse*3);
-  }
-
-  S.vel.addScaledVector(acc,dt);
-  S.pos.addScaledVector(S.vel,dt);
-
-  // angular dynamics (body frame)
-  // pitch: one clean model — elevator + AoA trim toward a small positive angle of attack,
-  // plus weathervane stability and damping. No competing altitude/attitude-hold hacks.
-  const aoaTrim=-0.12; // hands-off trim AoA (~-7°): matches the AoA where lift balances weight at cruise,
-  // so the airframe holds altitude hands-off instead of climbing into a stall
-  // pitch: elevator + aerodynamic damping (grows with speed) — one clean model
-  const pitchDamp=4+speed*0.05;
-  let tOx=pitch*3.0-S.omega.x*pitchDamp;
-  // AoA stability: the airflow weathervanes the nose toward the trim AoA (always active)
-  if(!onRunway)tOx+=(aoaTrim-aoa)*2.0*Math.min(1,speed/STALL_V);
-  // stall mush: past the balance AoA the wing lets go and the nose drops away
-  if(!onRw&&aoa>aoaMax)tOx-=(aoa-aoaMax)*6.0*Math.min(1,speed/STALL_V);
-  // dive recovery: in a steep descent the airflow from below pitches the nose back up
-  if(!onRw&&speed>15&&flightPath<-0.14)tOx+=Math.min(2.0,(-flightPath-0.14)*8);
-  // hands-off stability: vertical speed damping (only without input, only when roughly
-  // upright — don't fight extreme attitudes like dives or loops). The attitude-hold term was
-  // removed: with the corrected trim AoA it fought the aero model and drove a hands-off climb.
-  const pitchAngle=Math.asin(Math.max(-1,Math.min(1,fwdV.y)));
-  if(!onRw&&speed>15&&Math.abs(pitchAngle)<0.7&&flightPath<0){
-    // vertical speed damping: only when the airframe is aligned with the flight path
-    // (a diving plane has huge geometric vs but healthy AoA — it should NOT be pulled out)
-    if(pitch===0&&Math.abs(aoa)<0.5&&S.vel.y<0)tOx+=Math.max(-8,Math.min(8,-S.vel.y*2.0))*Math.min(1,speed/STALL_V);
-    if(pitch===0&&S.vel.y<0.8)tOx+=Math.min(12,(0.8-S.vel.y)*4.0*Math.max(0,Math.min(1,(speed-58)/24)));
-  }
-  // speed stability: faster than trim speed = more lift = nose rises; the airframe
-  // naturally settles toward a hands-off trim speed instead of diverging
-  if(!onRw&&speed>STALL_V*2.0)tOx-=(speed-STALL_V*2.0)*0.02*Math.min(1,speed/60);
-  // rudder: works on the ground via wheel steering (below) and in the air; yaw damping keeps it from over-rotating
-  let tOy=-yaw*(onRw?0.9:0.55)*Math.max(eff,0.3)-S.omega.y*(onRw?2:1.2);
-  // yaw weathervane (vertical tail): the airflow yaws the nose into relative wind,
-  // killing persistent crab/sideslip instead of sliding sideways through the air
-  if(!onRw&&speed>10){
-    const beta=Math.atan2(-vDir.dot(rightV),Math.max(0.05,vDir.dot(fwdV))); // + = airflow from the right
-    tOy+=beta*1.2*Math.min(1,speed/STALL_V);
-  }
-  // coordinated flight: bank couples into turn rate, turn couples back into bank (no slipping around)
-  let tOz=onRw?0:-roll*3.6*eff-S.omega.z*rollDamp;
-  if(!onRw&&speed>20){
-    const coord=Math.min(1,speed/60);
-    tOy+=-S.omega.z*0.35*coord;         // established turn keeps itself going (weakened so residual bank unwinds)
-    tOz+=S.omega.y*0.8*coord;           // turning builds bank naturally
-  }
-  // dihedral roll stability: hands-off, the airframe self-levels toward wings-level
-  if(!onRw&&roll===0){
-    const bankAngle=Math.asin(Math.max(-1,Math.min(1,rightV.y))); // + = right wing up
-    tOz+=-bankAngle*1.5*Math.min(1,speed/STALL_V);
-  }
-  const sm=1-Math.exp(-5*dt);
-  S.omega.x+=(tOx-S.omega.x)*sm;
-  S.omega.y+=(tOy-S.omega.y)*sm;
-  S.omega.z+=(tOz-S.omega.z)*sm;
-
-  // integrate attitude quaternion (body-frame rates)
-  const w4=new THREE.Quaternion(S.omega.x,S.omega.y,S.omega.z,0);
-  const dq=S.quat.clone().multiply(w4);
-  S.quat.x+=dq.x*0.5*dt;S.quat.y+=dq.y*0.5*dt;S.quat.z+=dq.z*0.5*dt;S.quat.w+=dq.w*0.5*dt;
-  S.quat.normalize();
-
-  // ground interaction
-  axes();
-  const gh=groundHeight(S.pos.x,S.pos.z);
-  const contactClearance=S.gearDown?GEAR:BELLY;
-  if(S.pos.y<=gh+contactClearance){
-    const impactV=S.vel.y;
-    S.pos.y=gh+contactClearance;
-    // only zero downward velocity; let lift push the plane up
-    if(S.vel.y<0)S.vel.y=0;
-    const wasAir=!S.onGround;
-    S.onGround=true;
-    if(wasAir){
-      S.rotated=false;
-      const impactVy=impactV; // use the pre-impact vertical speed captured above
-      // terrain can rise under the plane (landing up a hillside): measure the true closing rate
-      // against the ground surface, or a "gentle" descent onto rising ground reads as soft
-      // when the plane is actually slamming into the slope
-      const backT=0.25;
-      const ghBack=groundHeight(S.pos.x-S.vel.x*backT,S.pos.z-S.vel.z*backT);
-      const terrainRise=(gh-ghBack)/backT; // m/s the ground is rising under the plane
-      const closingVy=impactV-terrainRise; // vertical speed relative to the ground surface
-      const bank=Math.asin(Math.max(-1,Math.min(1,-rightV.y)));
-      const pitchAngle=Math.asin(Math.max(-1,Math.min(1,fwdV.y)));
-      // wheels-up landing: allowed ONLY if extremely gentle AND nearly level
-      const wheelsUp=!S.gearDown;
-      const impactVxz=Math.hypot(S.vel.x,S.vel.z);
-      // a steep dive into the ground crashes regardless of gear — measure the flight-path
-      // angle at impact, not just vertical speed (a pulled-out dive still hits hard)
-      const flightPathAngle=Math.atan2(-impactV,Math.max(1,impactVxz)); // descent angle of the velocity vector
-      const gentleWheelsUp=wheelsUp&&closingVy>-1.0&&Math.abs(bank)<0.12&&Math.abs(pitchAngle)<0.15&&speed>8;
-      // a wheels-up touchdown at speed snaps the prop — that IS the belly landing, even if slightly firm
-      const propSnap=wheelsUp&&closingVy>-5&&Math.abs(bank)<0.35&&Math.abs(pitchAngle)<0.4&&speed>8;
-      const steepDive=flightPathAngle>0.5; // >~29 degrees down
-      if(closingVy<-30||steepDive||(Math.abs(bank)>0.55&&speed>12)||fwdV.y<-0.6){
-        S.crashed=true;S.omega.x-=1.5+Math.abs(impactVy)*0.1;dustPuff(S.pos.clone());msg('💥 CRASHED — press R to reset');
-      }else if(wheelsUp&&!gentleWheelsUp&&!propSnap){
-        S.crashed=true;S.omega.x-=1.5+Math.abs(impactVy)*0.1;dustPuff(S.pos.clone());msg('💥 CRASHED (gear up) — press R to reset');
-      }else if(wheelsUp&&(gentleWheelsUp||propSnap)){
-        // perfect belly landing: sparks, prop snaps, no more takeoff
-        S.propBroken=true;
-        spawnSparks(S.pos.clone());
-        msg('✨ BELLY LANDING — PROP BROKEN, no more takeoff');
-        setTimeout(()=>{if(!S.crashed)msg('');},3000);
-      }else if(impactVy<-4){
-        msg('Rough landing!');setTimeout(()=>{if(!S.crashed)msg('');},1800);
-        screech();dustPuff(S.pos.clone());
-      }else{
-        screech();dustPuff(S.pos.clone()); // normal touchdown feel
-      }
-    }
-  }else if(S.pos.y>gh+contactClearance+0.5){
-    S.onGround=false;
-  }
-  if(S.onGround&&onRw){
-    // taildragger geometry: gravity torques the nose down about the main gear while parked/slow
-    const pitchUp=Math.min(1,Math.max(0,(speed-55)/25)); // 0 at 55kts, 1 at 80kts
-    S.omega.x*=pitchUp;
-    if(pitchUp<1){
-      // gravity pulls the nose down about the main-gear pivot; stronger as the nose drops
-      const qInv2=S.quat.clone().invert();
-      const fwdLocal=new THREE.Vector3(0,0,-1).applyQuaternion(qInv2);
-      const gravTorque=-9.81*0.35*Math.max(0,-fwdLocal.y)*(1-pitchUp);
-      S.omega.x-=gravTorque*dt*60*pitchUp; // scale into the per-frame omega update below
-    }
-  }
-  if(S.onGround){
-    const brake=keys.Space?2.2:0.15;
-    S.vel.x*=Math.max(0,1-brake*dt);
-    S.vel.z*=Math.max(0,1-brake*dt);
-    S.vel.y*=Math.max(0,1-5*dt); // wheels soak up bounce — the plane settles instead of porpoising/hovering
-    if(S.throttle<0.01&&S.vel.lengthSq()<0.36)S.vel.set(0,0,0); // parked: static friction holds it put
-    if(!onRunway&&!S.rotated){S.vel.x*=Math.max(0,1-2*dt);S.vel.z*=Math.max(0,1-2*dt);}
-    if(S.propBroken){ // belly sliding: fuselage drag bleeds speed fast — no more takeoff
-      S.vel.x*=Math.max(0,1-1.2*dt);S.vel.z*=Math.max(0,1-1.2*dt);
-    }
-    if(onRw&&speed<10){
-      S.omega.x=0;
-      // keep the parked airframe level: cancel any residual nose-down attitude
-      const qInv3=S.quat.clone().invert();
-      const fwdLocal3=new THREE.Vector3(0,0,-1).applyQuaternion(qInv3);
-      if(Math.abs(fwdLocal3.y)>0.002){
-        S.quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0),fwdLocal3.y*Math.min(1,dt*4))).normalize();
-      }
-      // and kill any residual roll so the wings stay level on the ground
-      const rtLocal=new THREE.Vector3(1,0,0).applyQuaternion(qInv3);
-      if(Math.abs(rtLocal.y)>0.002){
-        S.quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),-rtLocal.y*Math.min(1,dt*4))).normalize();
-      }
-      // nosewheel/tailwheel steering: the airframe yaws AND the velocity vector follows it,
-      // so Q/E actually changes direction instead of just rotating the model
-      if(yaw!==0&&S.vel.lengthSq()>0.04){
-        const steer=yaw*1.1*dt*Math.min(1,S.vel.length()/8);
-        const qy=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),steer);
-        S.quat.multiply(qy).normalize();
-        S.vel.applyQuaternion(qy);
-      }
-    }
-  }
-
-  // visuals: gear animation, prop spin (stopped if broken), particles
-  const gearTarget=S.gearDown?1:0; // 1 = extended, 0 = retracted
-  let targetAnim = S.gearAnim === undefined ? 1 : S.gearAnim;
-  S.gearAnim = Math.max(0, Math.min(1, targetAnim + (gearTarget - targetAnim) * Math.min(1, dt * 3))); // smooth retract/extend, clamped to [0,1]
-  for(const w of gearMeshes){
-    const ext=S.gearAnim;
-    w.mesh.position.y=w.baseY+(1-ext)*0.5; // retract: wheels + struts tuck UP under the wing (no more sink-then-vanish)
-    // hide wheels when fully retracted, show when extended
-    w.mesh.visible = ext > 0.01;
-  }
-  if(!S.propBroken)prop.rotation.z+=(6+S.throttle*55+speed*.15)*dt;
-  plane.position.copy(S.pos);plane.quaternion.copy(S.quat);
-  // engine sound reflects fuel state + broken prop
-  if(actx&&again){
-    const f=50+S.throttle*95+speed*.25;
-    osc.frequency.value=f;osc2.frequency.value=f*0.5+3;
-    const g=(S.muted||S.crashed||engineOut)?0:0.035+S.throttle*0.075+(S.onGround?0.02:0);
-    again.gain.value+=(g-again.gain.value)*Math.min(1,dt*8);
-  }
-  updateDust(dt);updateSparks(dt);
-
-  // camera
-  if(S.cam===0){
-    const target=new THREE.Vector3(0,3.4,12.5).applyQuaternion(S.quat).add(S.pos);
-    camera.position.lerp(target,1-Math.exp(-14*dt)); // tight follow: no 3-10m lag behind the plane
-    camera.up.copy(upV); // inherit aircraft roll so banked turns look right instead of horizon-locked
-    camera.lookAt(S.pos.clone().addScaledVector(fwdV,6).addScaledVector(upV,1.2));
-  }else{
-    camera.up.set(0,1,0); // chase cam copies aircraft up; don't leave that roll stuck here
-    camera.position.copy(new THREE.Vector3(0,.85,-.6).applyQuaternion(S.quat).add(S.pos));
-    camera.lookAt(S.pos.clone().addScaledVector(fwdV,30).add(new THREE.Vector3(0,.4,0)));
-  }
-
-  // HUD
-  $('hIas').textContent=Math.round(speed*1.94384);
-  $('hAlt').textContent=Math.round((S.pos.y-(S.gearDown?GEAR:BELLY))*3.28084);
-  $('hVs').textContent=Math.round(S.vel.y*196.85);
-  const hdg=(Math.atan2(fwdV.x,-fwdV.z)*180/Math.PI+360)%360;
-  $('hHdg').textContent=String(Math.round(hdg)).padStart(3,'0');
-  $('hThr').textContent=Math.round(S.throttle*100)+'%';
-  $('thrBar').style.height=(S.throttle*100)+'%';
-  const stallWarn=S.flaps==='land'?STALL_V*0.8:STALL_V;
-  const fuelPct=Math.round(S.fuel/FUEL_MAX*100);
-  const isStall=!S.onGround&&!S.crashed&&speed<stallWarn+2;
-  const fuelWarning=S.fuel<=0?'FUEL OUT — GLIDING':S.fuel<20?'LOW FUEL':'';
-  $('warn').textContent=fuelWarning||(isStall?'STALL':'');
-  $('warn').style.display=(fuelWarning||isStall)?'block':'none';
-  // fuel + wind HUD
-  $('hFuel').textContent=fuelPct+'%';
-  $('hFuel').style.color=fuelPct<20?'#ff5555':fuelPct<40?'#ffcc55':'#7dffb8';
-  const windKts=Math.round(wind.length()*1.94384);
-  const windDirDeg=(Math.atan2(wind.x,-wind.z)*180/Math.PI+360)%360;
-  const windArrow=['↑','↗','→','↘','↓','↙','←','↖'][Math.round(windDirDeg/45)%8];
-  $('hWind').textContent=windArrow+' '+windKts+' kts '+String(Math.round(windDirDeg)).padStart(3,'0')+'°';
-
-  // engine sound handled above (reflects fuel/prop state)
-}
-
 // ---------------- main loop ----------------
 let last=performance.now();
 function loop(now){
   requestAnimationFrame(loop);
   const dt=Math.min(0.05,(now-last)/1000);last=now;
-  step(dt);
+  step(dt,externalStick());
   renderer.render(scene,camera);
 }
 requestAnimationFrame(loop);
