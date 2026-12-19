@@ -1,1 +1,27 @@
 node_modules/
+
+# Personal assistant workspace — never publish to the flight-sim repo.
+# Only sim files (index.html, src/, tests/, README) belong in git.
+memory/
+automations/
+projects/
+skills/
+bin/
+health/
+now-dashboard/
+apartment/
+automation-notes/
+*.scratch*
+.DS_Store
+message.json
+heartbeat-scratch*
+openclaw-audit-*.md
+openclaw-update-recovery.md
+house-hunting-atascadero.md
+bel-stjohn-day-dossier.md
+WORK_REMAINING.md
+AGENTS.md
+USER.md
+SOUL.md
+IDENTITY.md
+DREAMS.md
