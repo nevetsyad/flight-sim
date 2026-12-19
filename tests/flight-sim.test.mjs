@@ -9,6 +9,8 @@ globalThis.document = { getElementById: id => (elems[id] ??= elem()), createElem
 
 const page = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const api = createFlightSim(document, {});
+// One deterministic far-field tree reused by every strike-geometry scenario (was re-found 4x).
+const anyTree = TREE_OBSTACLES.find(t => Math.abs(t.x) > 300 || Math.abs(t.z) > 300);
 let nowMs = 0;
 
 let fails = 0;
@@ -635,13 +637,485 @@ api.S.onGround=false; api.S.pos.set(HANGARS[0].x,6,HANGARS[0].z); api.S.vel.set(
 api.step(1/60);
 check('hangar is a solid collision obstacle', api.S.crashed && api.S.collision?.kind==='hangar', api.S.collision?.name||'no collision');
 
-const testTree=TREE_OBSTACLES.find(t=>Math.abs(t.x)>300||Math.abs(t.z)>300);
 api.reset(); api.WIND.baseSpeed=0;
-api.S.onGround=false; api.S.pos.set(testTree.x,testTree.ground+5,testTree.z); api.S.vel.set(0,0,0);
+api.S.onGround=false; api.S.pos.set(anyTree.x,anyTree.ground+5,anyTree.z); api.S.vel.set(0,0,0);
 api.step(1/60);
 check('instanced tree position is a solid collision obstacle', api.S.crashed && api.S.collision?.kind==='tree', api.S.collision?.name||'no collision');
 api.reset();
 check('world reset clears approach callout', elems.hPattern.textContent==='ON GROUND', elems.hPattern.textContent);
+
+// 27) phase-1 damage model: per-part accumulation via applyImpact, propBroken
+// derived from nose damage, and reset repairs every part.
+api.reset();
+check('damage state starts zeroed', Object.values(api.S.damage).every(v => v === 0) && api.S.propBroken === false);
+check('applyImpact accumulates and clamps at 1', api.applyImpact('nose', 0.6) === 0.6 && api.applyImpact('nose', 0.6) === 1 && api.S.damage.nose === 1);
+check('applyImpact clamps oversized severity', api.applyImpact('tailwheel', 5) === 1 && api.S.damage.tailwheel === 1);
+check('applyImpact ignores unknown parts', api.applyImpact('bogus', 0.5) === undefined && !Object.prototype.hasOwnProperty.call(api.S.damage, 'bogus'));
+check('applyImpact ignores non-positive severity', api.applyImpact('wingL', 0) === 0 && api.S.damage.wingL === 0 && api.applyImpact('wingR', -0.5) === 0 && api.S.damage.wingR === 0);
+api.reset(); // fresh part so the no-op checks can observe an unchanged zero
+check('applyImpact no-ops on NaN severity', api.applyImpact('nose', NaN) === 0 && api.S.damage.nose === 0);
+check('applyImpact no-ops on undefined severity', api.applyImpact('nose', undefined) === 0 && api.S.damage.nose === 0);
+check('applyImpact clamps Infinity severity to a full-strength hit', api.applyImpact('nose', Infinity) === 1 && api.S.damage.nose === 1);
+api.reset();
+api.applyImpact('nose', 0.9);
+check('propBroken stays false below full nose damage', api.S.propBroken === false && api.S.damage.nose === 0.9);
+api.applyImpact('nose', 0.2); // nose reaches exactly 1
+check('propBroken is true at full nose damage', api.S.propBroken === true && api.S.damage.nose === 1);
+check('propBroken is a derived getter with no setter (damage flows through applyImpact only)', Object.getOwnPropertyDescriptor(api.S, 'propBroken').set === undefined);
+api.applyImpact('gearL', 0.4); api.applyImpact('gearR', 0.7);
+api.reset();
+check('reset zeroes all damage and propBroken', Object.values(api.S.damage).every(v => v === 0) && api.S.propBroken === false);
+
+// 28) phase-2 graduated landing/gear damage: touchdown severity tears main gear,
+// nose-high contact loads the tailwheel, and broken gear changes ground handling.
+api.WIND.baseSpeed = 0; // isolate the landings from leftover wind
+function touchdown(setup) {
+  api.reset();
+  setup(api);
+  for (let i = 0; i < 60 * 60 && !api.S.crashed; i++) {
+    api.step(1 / 60);
+    if (api.S.onGround) break;
+  }
+}
+// hard gear-down landing: ~8 m/s drop tears both main legs off without crashing
+touchdown(a => { a.S.pos.set(0, 1.35, 0); a.S.vel.set(0, -8, -50); a.S.onGround = false; });
+check('hard gear-down landing tears off both main legs',
+  api.S.damage.gearL === 1 && api.S.damage.gearR === 1 && !api.S.crashed && api.S.onGround,
+  `gearL ${api.S.damage.gearL}, gearR ${api.S.damage.gearR}`);
+check('hard landing announces both main gear gone', elems.msg.textContent === '💥 BOTH MAIN GEAR GONE', elems.msg.textContent);
+check('level touchdown keeps both legs bit-identical (invariant lock)', api.S.damage.gearL === api.S.damage.gearR, `gearL ${api.S.damage.gearL}, gearR ${api.S.damage.gearR}`);
+// firm landing: ~3.5 m/s sink damages but does not break the legs
+touchdown(a => { a.S.pos.set(0, 1.2, 0); a.S.vel.set(0, -3.5, -50); a.S.onGround = false; });
+check('firm landing damages but does not break the main legs',
+  api.S.damage.gearL > 0 && api.S.damage.gearL < 1 && api.S.damage.gearR === api.S.damage.gearL,
+  `gearL ${api.S.damage.gearL.toFixed(2)}`);
+check('firm landing message replaces the old Rough landing!', elems.msg.textContent === 'Firm landing', elems.msg.textContent);
+// gentle landing: no gear damage at all
+touchdown(a => { a.S.pos.set(0, 1.3, 0); a.S.vel.set(0, -1.5, -50); a.S.onGround = false; });
+check('gentle landing leaves all gear damage at zero',
+  api.S.damage.gearL === 0 && api.S.damage.gearR === 0 && api.S.damage.tailwheel === 0,
+  JSON.stringify(api.S.damage));
+// tail strike: nose-high at contact with moderate sink loads the tailwheel
+touchdown(a => {
+  a.S.pos.set(0, 1.1, 0); a.S.vel.set(0, -3.5, -50); a.S.onGround = false;
+  a.S.quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.3); // nose-high ~17°
+});
+check('nose-high touchdown with moderate sink damages the tailwheel',
+  api.S.damage.tailwheel > 0 && api.S.damage.tailwheel < 1, `tailwheel ${api.S.damage.tailwheel.toFixed(2)}`);
+// extreme over-rotation breaks the tailwheel outright
+touchdown(a => {
+  a.S.pos.set(0, 1.1, 0); a.S.vel.set(0, -4, -50); a.S.onGround = false;
+  a.S.quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.55); // ~31° nose-high
+});
+check('extreme over-rotation breaks the tailwheel',
+  api.S.damage.tailwheel === 1 && elems.msg.textContent === '💥 TAILWHEEL BROKEN',
+  `tailwheel ${api.S.damage.tailwheel}, msg "${elems.msg.textContent}"`);
+// asymmetric ground handling: a torn-off leg pulls the zero-rudder rollout sideways
+function zeroRudderRollout(tornL) {
+  api.reset();
+  api.S.pos.set(0, 1.05, 0);
+  api.S.vel.set(0, 0, -30);
+  api.S.onGround = true;
+  api.S.throttle = 0.6;
+  if (tornL) api.applyImpact('gearL', 1);
+  for (let i = 0; i < 5 * 60; i++) api.step(1 / 60);
+  return Math.abs(api.S.pos.x);
+}
+const driftClean = zeroRudderRollout(false), driftTorn = zeroRudderRollout(true);
+check('a torn-off main leg pulls the zero-rudder rollout toward the dead side',
+  driftTorn > 3 && driftClean < 1, `clean ${driftClean.toFixed(2)} m vs torn ${driftTorn.toFixed(1)} m`);
+// broken tailwheel wanders during the ground roll: heading excursion diverges from clean
+function tailwheelHeadingSpread(broken) {
+  api.reset(); api.WIND.baseSpeed = 0;
+  api.S.pos.set(0, 1.05, 0); api.S.vel.set(0, 0, -30); api.S.onGround = true; api.S.throttle = 0.6;
+  if (broken) api.applyImpact('tailwheel', 1);
+  let minH = Infinity, maxH = -Infinity;
+  for (let i = 0; i < 5 * 60; i++) {
+    api.step(1 / 60);
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(api.S.quat);
+    const hdg = Math.atan2(fwd.x, -fwd.z) * 180 / Math.PI;
+    minH = Math.min(minH, hdg); maxH = Math.max(maxH, hdg);
+  }
+  return maxH - minH;
+}
+const wanderClean = tailwheelHeadingSpread(false), wanderBroken = tailwheelHeadingSpread(true);
+check('a broken tailwheel wanders the ground roll while clean gear tracks straight',
+  wanderBroken > 2 && wanderClean < 0.5, `clean spread ${wanderClean.toFixed(2)}° vs broken ${wanderBroken.toFixed(2)}°`);
+api.WIND.baseSpeed = 4;
+
+// 29) phase-3 graduated prop damage: slow obstacle strikes bend the prop instead of
+// crashing, thrust fades with nose damage, and full damage cuts the engine outright.
+api.WIND.baseSpeed = 0; // isolate grazes from leftover wind
+api.reset();
+api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+api.S.pos.set(anyTree.x, anyTree.ground + 3, anyTree.z + 12);
+api.S.vel.set(0, 5, -8); // ~9.4 m/s airspeed with a slight climb; gusts keep it inside the graze window
+let grazed = false;
+for (let i = 0; i < 300 && !grazed; i++) { api.step(1 / 60); if (api.S.damage.nose > 0) grazed = true; }
+check('low-speed tree graze damages the prop partially',
+  grazed && api.S.damage.nose > 0 && api.S.damage.nose < 1 && !api.S.crashed,
+  `nose ${api.S.damage.nose.toFixed(2)}, crashed ${api.S.crashed}`);
+check('prop graze announces reduced power', elems.msg.textContent === '🌀 PROP DAMAGED — reduced power', elems.msg.textContent);
+for (let i = 0; i < 45 && !api.S.crashed; i++) api.step(1 / 60);
+check('grazed plane keeps flying', !api.S.crashed && !api.S.onGround && api.S.damage.nose < 1,
+  `nose ${api.S.damage.nose.toFixed(2)}, agl ${(api.S.pos.y - api.groundHeight(api.S.pos.x, api.S.pos.z)).toFixed(1)} m`);
+for (let i = 0; i < 75 && !api.S.crashed; i++) api.step(1 / 60);
+check('grazed plane settles gently instead of crashing', !api.S.crashed && api.S.damage.nose < 1,
+  `nose ${api.S.damage.nose.toFixed(2)}, onGround ${api.S.onGround}`);
+// high-speed strike still crashes
+api.reset(); api.WIND.baseSpeed = 0;
+api.S.onGround = false; api.S.pos.set(anyTree.x, anyTree.ground + 3, anyTree.z + 12);
+api.S.vel.set(0, 0, -25);
+for (let i = 0; i < 300 && !api.S.crashed; i++) api.step(1 / 60);
+check('high-speed tree strike still crashes', api.S.crashed && api.S.collision?.kind === 'tree',
+  `crashed ${api.S.crashed}, ${api.S.collision?.name || 'none'}`);
+// a graze that completes a pre-damaged prop announces PROP SHATTERED (message path)
+api.reset(); api.WIND.baseSpeed = 0;
+api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+api.applyImpact('nose', 0.7);
+api.S.pos.set(anyTree.x, anyTree.ground + 3, anyTree.z + 12);
+api.S.vel.set(0, 5, -8); // ~9.4 m/s graze: noseSev ~0.38 completes the 0.7 pre-damage
+for (let i = 0; i < 300 && api.S.damage.nose < 1 && !api.S.crashed; i++) api.step(1 / 60);
+check('a graze that completes a pre-damaged prop announces PROP SHATTERED',
+  api.S.damage.nose === 1 && elems.msg.textContent === '💥 PROP SHATTERED',
+  `nose ${api.S.damage.nose}, msg "${elems.msg.textContent}"`);
+// entry-flag regression: a crash INSIDE an obstacle must not poison the next pass,
+// and reset() clears the flag so a re-graze applies damage exactly once.
+api.reset(); api.WIND.baseSpeed = 0;
+api.S.onGround = false; api.S.pos.set(anyTree.x, anyTree.ground + 3, anyTree.z); api.S.vel.set(0, 0, -25);
+for (let i = 0; i < 300 && !api.S.crashed; i++) api.step(1 / 60);
+check('head-on strike crashes inside the obstacle with the entry flag set', api.S.crashed && api.S.inObstacle === true, `inObstacle ${api.S.inObstacle}`);
+api.reset();
+check('reset clears the obstacle entry flag', api.S.inObstacle === false);
+api.reset(); api.WIND.baseSpeed = 0;
+api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+api.S.pos.set(anyTree.x, anyTree.ground + 3, anyTree.z + 12); api.S.vel.set(0, 5, -8);
+let firstNose = null;
+for (let i = 0; i < 300 && firstNose === null; i++) { api.step(1 / 60); if (api.S.damage.nose > 0) firstNose = api.S.damage.nose; }
+for (let i = 0; i < 60 && !api.S.crashed; i++) api.step(1 / 60); // fly through/past: no per-tick re-damage
+check('re-graze after an obstacle crash applies nose damage exactly once', firstNose !== null && api.S.damage.nose === firstNose, `nose ${firstNose?.toFixed(2)} -> ${api.S.damage.nose.toFixed(2)}`);
+// thrust gradation: half damage loses measurable speed over a fixed full-throttle window
+function thrustRun(noseDamage) {
+  api.reset(); api.WIND.baseSpeed = 0;
+  api.S.pos.set(0, 600, 0); api.S.vel.set(0, 0, -40); api.S.onGround = false;
+  api.S.gearDown = false; api.S.throttle = 1; api.S.quat.identity();
+  if (noseDamage > 0) api.applyImpact('nose', noseDamage);
+  for (let i = 0; i < 5 * 60; i++) api.step(1 / 60);
+  return api.S.vel.length();
+}
+const spdClean29 = thrustRun(0), spdHalf29 = thrustRun(0.5);
+check('half nose damage measurably reduces thrust', spdHalf29 < spdClean29 - 3,
+  `clean ${(spdClean29 * 1.94).toFixed(0)} kt vs half-damaged ${(spdHalf29 * 1.94).toFixed(0)} kt`);
+// full damage via applyImpact: propBroken plus engineOut with zero thrust, observed through fx
+let seenEngineOut = null;
+const spyApi = createFlightSim(document, { present: f => { seenEngineOut = f.engineOut; } });
+spyApi.reset(); spyApi.WIND.baseSpeed = 0;
+spyApi.S.pos.set(0, 600, 0); spyApi.S.vel.set(0, 0, -40); spyApi.S.onGround = false;
+spyApi.S.gearDown = false; spyApi.S.throttle = 1; spyApi.S.quat.identity();
+spyApi.applyImpact('nose', 1);
+check('full nose damage breaks the prop', spyApi.S.propBroken === true && spyApi.S.damage.nose === 1);
+spyApi.step(1 / 60);
+check('full nose damage cuts thrust entirely (engineOut)', seenEngineOut === true, `engineOut ${seenEngineOut}`);
+api.WIND.baseSpeed = 4;
+
+// 30) phase-4 wing damage: side strikes load the struck wing, torn wings cost lift
+// and roll toward the damaged side, both wings off ends the flight, and hard-banked
+// touchdowns load the low wing.
+api.WIND.baseSpeed = 0; // isolate strikes and cruise from leftover wind
+// moderate side strike: passing a tree ~6 m off the right wing at ~10 m/s
+api.reset();
+api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+api.S.pos.set(anyTree.x - 6, anyTree.ground + 3, anyTree.z + 10);
+api.S.vel.set(0, 3, -9.5); // ~10 m/s airspeed
+let wingHit = false;
+for (let i = 0; i < 300 && !wingHit; i++) { api.step(1 / 60); if (api.S.damage.wingR > 0 || api.S.damage.wingL > 0) wingHit = true; }
+check('moderate side tree strike damages the struck wing only',
+  wingHit && api.S.damage.wingR > 0 && api.S.damage.wingL === 0 && !api.S.crashed,
+  `wingR ${api.S.damage.wingR.toFixed(2)}, wingL ${api.S.damage.wingL.toFixed(2)}`);
+check('side graze still bends the prop via the phase-3 path',
+  api.S.damage.nose > 0 && api.S.damage.nose < 1, `nose ${api.S.damage.nose.toFixed(2)}`);
+// harder side strike: the 12-20 m/s band tears the struck wing outright, airframe survives
+api.reset();
+api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+api.S.pos.set(anyTree.x - 6, anyTree.ground + 3, anyTree.z + 10);
+api.S.vel.set(0, 3, -14.5); // ~15 m/s
+for (let i = 0; i < 300 && api.S.damage.wingR === 0 && !api.S.crashed; i++) api.step(1 / 60);
+check('hard side strike tears the struck wing off without crashing',
+  api.S.damage.wingR === 1 && !api.S.crashed && api.S.damage.nose === 0,
+  `wingR ${api.S.damage.wingR}, nose ${api.S.damage.nose}, crashed ${api.S.crashed}`);
+check('torn wing announces its side', elems.msg.textContent === '💥 RIGHT WING TORN OFF', elems.msg.textContent);
+// head-on geometry keeps the phase-3 nose-only path: no wing damage is added
+api.reset();
+api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+api.S.pos.set(anyTree.x, anyTree.ground + 3, anyTree.z + 12);
+api.S.vel.set(0, 5, -8);
+for (let i = 0; i < 300 && api.S.damage.nose === 0 && !api.S.crashed; i++) api.step(1 / 60);
+check('head-on graze stays nose-only (phase-3 path intact)',
+  api.S.damage.nose > 0 && api.S.damage.wingL === 0 && api.S.damage.wingR === 0,
+  `nose ${api.S.damage.nose.toFixed(2)}`);
+// diagonal strike at tear-band speed: obstacle off the right wing AND behind the tail
+// tears BOTH surfaces in one entry (independent outcomes), airframe survives.
+api.reset(); api.WIND.baseSpeed = 0;
+api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+api.S.pos.set(anyTree.x - 6, anyTree.ground + 3, anyTree.z - 5); // tree: right (+6) and aft (+5 behind)
+api.S.vel.set(0, 1, 14.5); // ~14.5 m/s, flying backward (+z) into it: tail-first diagonal
+for (let i = 0; i < 300 && api.S.damage.wingR === 0 && !api.S.crashed; i++) api.step(1 / 60);
+check('diagonal strike at 12-20 m/s tears the wing AND the tailplane',
+  api.S.damage.wingR === 1 && api.S.damage.tail === 1 && !api.S.crashed,
+  `wingR ${api.S.damage.wingR}, tail ${api.S.damage.tail}, crashed ${api.S.crashed}`);
+check('diagonal strike announces the torn wing first (message priority)', elems.msg.textContent === '💥 RIGHT WING TORN OFF', elems.msg.textContent);
+// one-wing-damaged cruise: rolls toward the torn wing and settles into a steady bank
+function damagedCruise(wingR) {
+  api.reset();
+  api.WIND.baseSpeed = 0;
+  api.S.pos.set(0, 2500, 0);
+  api.S.vel.set(0, 0, -58);
+  api.S.onGround = false;
+  api.S.gearDown = false;
+  api.S.throttle = 1;
+  api.S.quat.identity();
+  for (let i = 0; i < 60; i++) api.step(1 / 60);
+  if (wingR > 0) api.applyImpact('wingR', wingR);
+  const banks = [];
+  for (let i = 0; i < 45 * 60; i++) {
+    api.step(1 / 60, { pitch: 0, roll: 0, yaw: 0 });
+    if (i >= 5 * 60) banks.push(bankDeg());
+  }
+  const tail = banks.slice(-6 * 60);
+  return { last: banks[banks.length - 1], spread: Math.max(...tail) - Math.min(...tail), up: upOf().y, crashed: api.S.crashed };
+}
+const cleanCruise = damagedCruise(0);
+const tornCruise = damagedCruise(1);
+check('torn right wing rolls the plane toward it and settles into a steady bank',
+  !tornCruise.crashed && tornCruise.last < -20 && tornCruise.last > -60 && tornCruise.spread < 3 && tornCruise.up > 0.4,
+  `bank ${tornCruise.last.toFixed(1)}°, last-6s spread ${tornCruise.spread.toFixed(1)}°`);
+check('clean cruise reference stays wings-level',
+  !cleanCruise.crashed && Math.abs(cleanCruise.last) < 1, `bank ${cleanCruise.last.toFixed(2)}°`);
+// CL loss: one torn wing sinks measurably faster over a fixed glide window
+function glideDrop(wingR) {
+  api.reset();
+  api.WIND.baseSpeed = 0;
+  api.S.pos.set(0, 800, 0);
+  api.S.vel.set(0, 0, -45);
+  api.S.onGround = false;
+  api.S.gearDown = false;
+  api.S.throttle = 0;
+  api.S.quat.identity();
+  if (wingR > 0) api.applyImpact('wingR', wingR);
+  const y0 = api.S.pos.y;
+  for (let i = 0; i < 10 * 60; i++) api.step(1 / 60);
+  return y0 - api.S.pos.y;
+}
+const dropClean = glideDrop(0), dropTornWing = glideDrop(1);
+check('one torn wing measurably reduces lift (worse glide)',
+  dropTornWing > dropClean * 1.3 && dropTornWing - dropClean > 20,
+  `clean ${dropClean.toFixed(0)} m vs torn ${dropTornWing.toFixed(0)} m`);
+// both wings off mid-air ends the flight with its own message
+api.reset(); api.WIND.baseSpeed = 0;
+api.S.pos.set(0, 600, 0); api.S.vel.set(0, 0, -40); api.S.onGround = false;
+api.S.gearDown = false; api.S.throttle = 1; api.S.quat.identity();
+api.applyImpact('wingL', 1);
+check('one torn wing alone does not crash the plane', !api.S.crashed && api.S.damage.wingL === 1);
+api.applyImpact('wingR', 1);
+check('both wings off crashes with its own message',
+  api.S.crashed && elems.msg.textContent === '💥 BOTH WINGS OFF — press R to reset', elems.msg.textContent);
+// wing-first landing: a hard bank loads the low (right) wing on the gear's sink curve
+touchdown(a => {
+  a.S.pos.set(0, 1.35, 0);
+  a.S.vel.set(0, -3.5, -50);
+  a.S.onGround = false;
+  a.S.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.4); // right roll ~23°
+});
+check('banked touchdown loads the low wing, not the high one',
+  !api.S.crashed && api.S.damage.wingR > 0 && api.S.damage.wingR < 1 && api.S.damage.wingL === 0,
+  `wingR ${api.S.damage.wingR.toFixed(2)}, wingL ${api.S.damage.wingL.toFixed(2)}`);
+check('banked landing: the wing tracks the unweighted sink curve and the legs diverge per bank weighting',
+  api.S.damage.wingR === api.S.damage.gearR && api.S.damage.gearL < api.S.damage.gearR,
+  `wing ${api.S.damage.wingR.toFixed(3)} gearR ${api.S.damage.gearR.toFixed(3)} gearL ${api.S.damage.gearL.toFixed(3)}`);
+// banked HARD landing: left-wing-low (bankTD ~ -0.4) puts the LEFT (low-side) leg on
+// the ground first at full load, so it tears ALONE while the high-side right leg lands
+// lighter — the singular message and the asymmetric rollout pull become reachable
+// without injecting damage.
+touchdown(a => {
+  a.S.pos.set(0, 1.35, 0);
+  a.S.vel.set(0, -8, -50);
+  a.S.onGround = false;
+  a.S.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.4); // left roll ~23° => bankTD ~ -0.4
+});
+check('banked hard landing diverges the legs: the low-side leg tears alone',
+  api.S.damage.gearL === 1 && api.S.damage.gearR > 0 && api.S.damage.gearR < 1,
+  `gearL ${api.S.damage.gearL}, gearR ${api.S.damage.gearR.toFixed(2)}`);
+check('a single torn leg announces itself (singular message reachable)',
+  elems.msg.textContent === '💥 MAIN GEAR TORN OFF', elems.msg.textContent);
+// real-path rollout pull: the torn LEFT leg drags the zero-rudder track to the left
+for (let i = 0; i < 5 * 60 && !api.S.crashed; i++) api.step(1 / 60);
+check('rollout pulls toward the dead (left) side after a production banked landing',
+  api.S.pos.x < -3 && !api.S.crashed, `x ${api.S.pos.x.toFixed(1)} m`);
+api.WIND.baseSpeed = 4;
+
+// 31) phase-5 tailplane damage: nose-low touchdowns load the horizontal stabilizer,
+// aft obstacle strikes tear it, and dead tail loses pitch authority then drifts nose-down.
+api.WIND.baseSpeed = 0; // isolate tail damage from leftover wind
+// applyImpact units: accumulates, clamps at 1, reset clears it
+api.reset();
+check('tail damage starts zeroed', api.S.damage.tail === 0);
+check('applyImpact accumulates tail damage', api.applyImpact('tail', 0.6) === 0.6 && api.S.damage.tail === 0.6);
+check('applyImpact clamps tail at 1', api.applyImpact('tail', 0.6) === 1 && api.S.damage.tail === 1);
+api.reset();
+check('reset zeroes tail damage', api.S.damage.tail === 0);
+// nose-low touchdown with sink damages tail; flat/gentle does not
+function testTailLanding(pitchRad, vy) {
+  api.reset();
+  api.S.pos.set(0, 1.5, 0); api.S.vel.set(0, vy, -45);
+  if (pitchRad !== 0) api.S.quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), pitchRad);
+  api.S.onGround = false; api.S.gearDown = true;
+  for (let i = 0; i < 60 * 2 && !api.S.onGround; i++) api.step(1 / 60);
+  return { tail: +api.S.damage.tail.toFixed(2), gearL: +api.S.damage.gearL.toFixed(2) };
+}
+const noseLow = testTailLanding(-0.15, -3);
+check('nose-low touchdown with sink damages tail', noseLow.tail > 0 && noseLow.tail < 1, `tail ${noseLow.tail}`);
+const flat = testTailLanding(0, -3);
+check('flat touchdown does not damage tail', flat.tail === 0, `tail ${flat.tail}`);
+const gentle = testTailLanding(-0.15, -1);
+check('gentle nose-low landing damages tail less', gentle.tail < noseLow.tail, `gentle ${gentle.tail} vs nose-low ${noseLow.tail}`);
+// partial tail damage (0.5) measurably reduces pitch authority: same full-back-stick
+// input produces a smaller average pitch rate over a fixed window vs clean.
+function pitchRate(tailDmg) {
+  api.reset(); api.WIND.baseSpeed = 0;
+  api.S.pos.set(0, 1000, 0); api.S.vel.set(0, 0, -65); api.S.onGround = false;
+  api.S.gearDown = false; api.S.throttle = 0.75; api.S.quat.identity();
+  for (let i = 0; i < 120; i++) api.step(1 / 60);
+  if (tailDmg > 0) api.applyImpact('tail', tailDmg);
+  let sumOmega = 0;
+  for (let i = 0; i < 60; i++) { // 1 second window
+    api.step(1 / 60, { pitch: 1, roll: 0, yaw: 0 });
+    sumOmega += api.S.omega.x;
+  }
+  return sumOmega / 60; // average omega.x over 1s
+}
+const rateClean = pitchRate(0), rateHalf = pitchRate(0.5);
+check('half tail damage measurably reduces pitch authority', rateHalf < rateClean * 0.85,
+  `clean ω ${(rateClean).toFixed(2)} vs half ω ${(rateHalf).toFixed(2)}`);
+// full tail damage: hands-off from cruise, nose-downs steadily instead of holding trim
+function deadTailCruise() {
+  api.reset(); api.WIND.baseSpeed = 0;
+  api.S.pos.set(0, 2500, 0); api.S.vel.set(0, 0, -65); api.S.onGround = false;
+  api.S.gearDown = false; api.S.throttle = 0.75; api.S.quat.identity();
+  for (let i = 0; i < 300; i++) api.step(1 / 60);
+  api.applyImpact('tail', 1);
+  const pitches = [];
+  for (let i = 0; i < 15 * 60; i++) {
+    api.step(1 / 60, { pitch: 0, roll: 0, yaw: 0 });
+    if (i % 60 === 0) pitches.push(new THREE.Vector3(0, 0, -1).applyQuaternion(api.S.quat).y);
+  }
+  return { first: pitches[0], last: pitches[pitches.length - 1], crashed: api.S.crashed };
+}
+const deadCruise = deadTailCruise();
+check('dead tail hands-off nose-downs steadily', deadCruise.last < deadCruise.first - 0.3 && !deadCruise.crashed,
+  `fwd.y ${deadCruise.first.toFixed(2)} → ${deadCruise.last.toFixed(2)}`);
+// aft obstacle strike in graze band (5-12 m/s): damages tail at 60% nose severity
+function aftStrike(vz, vy = 2) {
+  api.reset(); api.WIND.baseSpeed = 0;
+  api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+  // aircraft ahead of tree (smaller z), flying toward +z to hit it from behind
+  api.S.pos.set(anyTree.x, anyTree.ground + 3, anyTree.z - 10);
+  api.S.vel.set(0, vy, vz); // positive vz = fly toward tree
+  for (let i = 0; i < 300 && api.S.damage.tail === 0 && !api.S.crashed; i++) api.step(1 / 60);
+  return { tail: +api.S.damage.tail.toFixed(2), nose: +api.S.damage.nose.toFixed(2), crashed: api.S.crashed };
+}
+const grazeAft = aftStrike(8);
+check('aft strike in graze band damages tail', grazeAft.tail > 0 && grazeAft.tail < 1 && !grazeAft.crashed,
+  `tail ${grazeAft.tail}, nose ${grazeAft.nose}`);
+// 12-20 m/s band tears tail outright and survives
+const tearAft = aftStrike(14);
+check('aft strike in 12-20 band tears tail and survives', tearAft.tail === 1 && !tearAft.crashed,
+  `tail ${tearAft.tail}, crashed ${tearAft.crashed}`);
+check('torn tailplane announces elevator weak', elems.msg.textContent === '💥 TAILPLANE DESTROYED — elevator weak', elems.msg.textContent);
+// a graze-band strike that completes a pre-damaged tailplane announces destruction too
+api.reset(); api.WIND.baseSpeed = 0;
+api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+api.applyImpact('tail', 0.85);
+api.S.pos.set(anyTree.x, anyTree.ground + 3, anyTree.z - 10);
+api.S.vel.set(0, 2, 10); // ~10 m/s, inside the 5-12 graze band
+for (let i = 0; i < 300 && api.S.damage.tail < 1 && !api.S.crashed; i++) api.step(1 / 60);
+check('graze-band strike completes a pre-damaged tailplane',
+  api.S.damage.tail === 1 && !api.S.crashed && elems.msg.textContent === '💥 TAILPLANE DESTROYED — elevator weak',
+  `tail ${api.S.damage.tail}, msg "${elems.msg.textContent}"`);
+// head-on strike does NOT damage tail (phase-3 nose-only path intact)
+function headOnStrike(vz, vy = 2) {
+  api.reset(); api.WIND.baseSpeed = 0;
+  api.S.onGround = false; api.S.gearDown = true; api.S.throttle = 1;
+  // aircraft behind tree (larger z), flying toward -z to hit it head-on
+  api.S.pos.set(anyTree.x, anyTree.ground + 3, anyTree.z + 10);
+  api.S.vel.set(0, vy, vz); // negative vz = fly toward tree
+  for (let i = 0; i < 300 && api.S.damage.nose === 0 && !api.S.crashed; i++) api.step(1 / 60);
+  return { tail: +api.S.damage.tail.toFixed(2), nose: +api.S.damage.nose.toFixed(2), crashed: api.S.crashed };
+}
+const headOn = headOnStrike(-8);
+check('head-on strike stays nose-only (tail path intact)', headOn.tail === 0 && headOn.nose > 0,
+  `tail ${headOn.tail}, nose ${headOn.nose}`);
+api.WIND.baseSpeed = 4;
+
+// 32) phase-6 crash gating + damage presentation: the unflyable gate table
+// (both wings off is the ONLY damage-driven crash; steepDive, harsh gear-up,
+// and obstacle >=20/head-on <=5 remain the only other crash sources — covered
+// by scenarios 4, 11 and 26), reset restoring the visual hooks, and the page
+// + README documenting per-part damage.
+api.WIND.baseSpeed = 0;
+function airborneSetup() {
+  api.reset(); api.WIND.baseSpeed = 0;
+  api.S.pos.set(0, 600, 0); api.S.vel.set(0, 0, -45); api.S.onGround = false;
+  api.S.gearDown = false; api.S.throttle = 1; api.S.quat.identity();
+}
+// Gate table row 1: both wings off is the damage-driven crash.
+airborneSetup();
+api.applyImpact('wingL', 1);
+check('gate table: one torn wing alone does not crash', !api.S.crashed && api.S.damage.wingL === 1);
+api.applyImpact('wingR', 1);
+check('gate table: both wings off crashes with its own message',
+  api.S.crashed && elems.msg.textContent === '💥 BOTH WINGS OFF — press R to reset', elems.msg.textContent);
+// Gate table row 2: a dead tail alone keeps flying — no crash.
+airborneSetup();
+api.S.pos.y = 1200; api.S.vel.set(0, 0, -65); api.S.throttle = 0.75;
+api.applyImpact('tail', 1);
+for (let i = 0; i < 6 * 60 && !api.S.crashed; i++) api.step(1 / 60);
+check('gate table: dead tail alone does not crash while flying', !api.S.crashed && api.S.damage.tail === 1,
+  `crashed ${api.S.crashed}, tail ${api.S.damage.tail}`);
+// Gate table row 3: torn gear alone does not crash — the rollout continues on dead legs.
+api.reset(); api.WIND.baseSpeed = 0;
+api.S.pos.set(0, 1.05, 0); api.S.vel.set(0, 0, -30); api.S.onGround = true; api.S.throttle = 0.6;
+api.applyImpact('gearL', 1); api.applyImpact('gearR', 1);
+for (let i = 0; i < 3 * 60 && !api.S.crashed; i++) api.step(1 / 60);
+check('gate table: torn gear alone does not crash on the rollout', !api.S.crashed && api.S.onGround,
+  `crashed ${api.S.crashed}, onGround ${api.S.onGround}`);
+// Gate table row 4: a broken prop alone does not crash — the plane glides.
+airborneSetup();
+api.applyImpact('nose', 1);
+for (let i = 0; i < 6 * 60 && !api.S.crashed; i++) api.step(1 / 60);
+check('gate table: broken prop alone does not crash while gliding', !api.S.crashed && api.S.propBroken,
+  `crashed ${api.S.crashed}, nose ${api.S.damage.nose}`);
+// Reset restores the damage-driven visual hooks (page side): fx.onReset fires, damage
+// zeroes, and stepping after reset stays crash-free. Mesh visibility itself needs WebGL;
+// the page's restoreDamageVisuals() wiring is asserted by source checks below.
+let resetSpies = 0, presentSpies = 0;
+const gateSpyApi = createFlightSim(document, { onReset: () => resetSpies++, present: () => presentSpies++ });
+const resetsAtBoot = resetSpies; // createFlightSim runs reset() once during boot
+gateSpyApi.applyImpact('wingL', 1); gateSpyApi.applyImpact('nose', 0.5); gateSpyApi.applyImpact('gearR', 1);
+gateSpyApi.reset();
+check('reset fires the visual restore hook and zeroes damage',
+  resetSpies === resetsAtBoot + 1 && Object.values(gateSpyApi.S.damage).every(v => v === 0) && !gateSpyApi.S.crashed,
+  `onReset calls ${resetSpies}`);
+for (let i = 0; i < 60 && !gateSpyApi.S.crashed; i++) gateSpyApi.step(1 / 60);
+check('no crash after reset + step with visual spies', !gateSpyApi.S.crashed && presentSpies > 0,
+  `present calls ${presentSpies}`);
+// Page + README documentation of the damage model.
+check('help overlay documents per-part damage', page.includes('Damage is per-part'));
+const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+check('README documents the damage model', readme.includes('## Damage model') && readme.includes('pulls the rollout'));
+check('damage HUD panel exists and refreshes from the render loop',
+  page.includes('id="hudDmg"') && page.includes('id="dmgProp"') && page.includes('updateDamageHud()'));
+check('damage visuals hook into reset', page.includes('restoreDamageVisuals') && page.includes('onReset(){restoreDamageVisuals();}'));
+api.WIND.baseSpeed = 4;
 
 console.log(fails === 0 ? '\nALL TESTS PASSED' : `\n${fails} FAILURES`);
 process.exit(fails === 0 ? 0 : 1);

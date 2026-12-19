@@ -86,7 +86,7 @@ export function obstacleCollision(x, y, z) {
     if (Math.abs(x - hangar.x) <= hangar.width / 2 + AIRFRAME_RADIUS &&
         Math.abs(z - hangar.z) <= hangar.depth / 2 + AIRFRAME_RADIUS &&
         y + 1.5 >= ground && y - 1.5 <= ground + hangar.height) {
-      return { kind: 'hangar', name: 'HANGAR' };
+      return { kind: 'hangar', name: 'HANGAR', x: hangar.x, z: hangar.z }; // center coords feed phase-4 strike geometry
     }
   }
   const minX = Math.floor((x - AIRFRAME_RADIUS - 4) / TREE_GRID_SIZE);
@@ -98,7 +98,7 @@ export function obstacleCollision(x, y, z) {
       const radius = tree.radius + AIRFRAME_RADIUS;
       if ((x - tree.x) ** 2 + (z - tree.z) ** 2 <= radius ** 2 &&
           y + 1.5 >= tree.ground && y - 1.5 <= tree.ground + tree.height) {
-        return { kind: 'tree', name: 'TREE' };
+        return { kind: 'tree', name: 'TREE', x: tree.x, z: tree.z };
       }
     }
   }
@@ -123,14 +123,54 @@ export function createFlightSim(doc, fx = {}) {
   const $ = id => doc.getElementById(id);
   const msgEl = $('msg');
   function msg(t) { msgEl.textContent = t; msgEl.style.display = t ? 'block' : 'none'; }
+  // Transient message that auto-clears once the delay passes, unless a crash landed in
+  // the meantime (crash messages are permanent and must not be wiped).
+  function flashMsg(text, ms = 2500) { msg(text); setTimeout(() => { if (!S.crashed) msg(''); }, ms); }
 
   const keys = {};
   const WIND = { baseDir: Math.PI * 0.25, baseSpeed: 4, gustT: 0 };
   const S = {
     pos: new THREE.Vector3(), vel: new THREE.Vector3(), quat: new THREE.Quaternion(),
     omega: new THREE.Vector3(), throttle: 0, onGround: true, crashed: false, pause: false, cam: 0, muted: false,
-    fuel: FUEL_MAX, gearDown: true, flaps: 'off', propBroken: false, rotated: false, collision: null,
+    fuel: FUEL_MAX, gearDown: true, flaps: 'off', rotated: false, collision: null,
+    damage: { nose: 0, wingL: 0, wingR: 0, tailwheel: 0, gearL: 0, gearR: 0, tail: 0 }, // per-part damage (phase 1-5)
   };
+  // propBroken is derived from nose damage; the getter-only accessor keeps every legacy
+  // read site working. No setter: damage flows through applyImpact('nose', ...) only, so a
+  // stray assignment can't silently "repair" accumulated nose damage (it throws in strict mode).
+  Object.defineProperties(S, {
+    propBroken: {
+      get() { return S.damage.nose >= 1; },
+    },
+  });
+  // Phase 6: the single unflyable gate. Both wings off is the ONLY damage-driven
+  // crash; every other crash source (steep dive, harsh gear-up landing, obstacle
+  // >=20 m/s head-on or <=5 m/s) lives in integrate() and sets S.crashed directly.
+  // Torn gear, a dead tail, or a broken prop alone keep you flying. Both wings can only
+  // reach >=1 through a wing impact,
+  // so checking after any part change is behavior-identical to the old wing-only guard.
+  function checkUnflyable() {
+    if (S.crashed) return;
+    if (S.damage.wingL >= 1 && S.damage.wingR >= 1) {
+      S.crashed = true;
+      fx.dustPuff?.(S.pos.clone());
+      msg('💥 BOTH WINGS OFF — press R to reset');
+    }
+  }
+  // Single deterministic damage entry point: severity clamps to [0,1], each part's
+  // total caps at 1. Unknown parts and non-positive severities are no-ops; non-finite
+  // severities (NaN, undefined) are also no-ops and Infinity clamps to a full-strength
+  // hit; returns the part's resulting damage (undefined for unknown parts).
+  function applyImpact(part, severity) {
+    if (!Object.prototype.hasOwnProperty.call(S.damage, part)) return undefined;
+    severity = Math.min(1, Math.max(0, severity));
+    if (severity > 0) S.damage[part] = Math.min(1, S.damage[part] + severity);
+    checkUnflyable();
+    return S.damage[part];
+  }
+  // Touchdown severity shared by the gear legs, tailplane, and wing-first landings:
+  // nothing below ~2 m/s of sink, fully torn at ~6 m/s and beyond.
+  function sinkSeverity(sink) { return Math.min(1, Math.max(0, (sink - 2) / 4)); }
   const keyAxes = { pitch: 0, roll: 0, yaw: 0 };
   const fwdV = new THREE.Vector3(), upV = new THREE.Vector3(), rightV = new THREE.Vector3(), vDir = new THREE.Vector3();
   function axes() {
@@ -150,7 +190,9 @@ export function createFlightSim(doc, fx = {}) {
     keyAxes.pitch = keyAxes.roll = keyAxes.yaw = 0;
     S.pos.set(0, GEAR, RW.len - 45); S.vel.set(0, 0, 0); S.quat.identity(); S.omega.set(0, 0, 0);
     S.throttle = 0; S.onGround = true; S.crashed = false; S.fuel = FUEL_MAX;
-    S.gearDown = true; S.gearAnim = 1; S.flaps = 'off'; S.propBroken = false; S.warnedFuelOut = false; S.rotated = false; S.collision = null;
+    S.gearDown = true; S.gearAnim = 1; S.flaps = 'off'; S.warnedFuelOut = false; S.rotated = false; S.collision = null;
+    S.inObstacle = false;
+    for (const part of Object.keys(S.damage)) S.damage[part] = 0; // reset repairs every part (propBroken follows nose)
     $('hFlaps').textContent = 'OFF'; $('hGear').textContent = 'DOWN'; $('hFuel').textContent = '100%'; $('hThr').textContent = '0%'; $('thrBar').style.height = '0%';
     $('hAoa').textContent = '+0.0°'; $('hSlip').textContent = '+0.0°';
     $('aiHorizon').style.transform = 'translate(-50%, -50%) translateY(0px) rotate(0deg)';
@@ -285,7 +327,7 @@ export function createFlightSim(doc, fx = {}) {
     const aoaMax = flaps ? AOA_STALL_FLAP : AOA_STALL;
     if (onRunway && pitch > 0 && speed > ROTATE_V) S.rotated = true; // deliberate rotate near 75 kt
     const flapDrag = flaps ? 0.045 : 0;
-    const gearDrag = S.gearDown ? 0.012 : 0;
+    const gearDrag = S.gearDown ? 0.012 + (S.damage.gearL + S.damage.gearR) * 0.004 : 0; // battered legs add a little drag
     // CL = CL0 + CLα·AoA. Past the stall angle, lift falls off and drag rises. No speed-based mush.
     let CL = CL0 + (flaps ? FLAP_CL : 0) + CLA * aoa;
     let sep = 0;
@@ -293,15 +335,26 @@ export function createFlightSim(doc, fx = {}) {
     else if (aoa < -aoaMax) sep = Math.min(1, (-aoaMax - aoa) * 4);
     if (sep > 0) CL *= 1 - 0.75 * sep;
     CL = Math.max(-1.6, Math.min(2.3, CL));
+    // Phase 4: torn wings lift less — one wing gone costs a quarter of CL, both
+    // halves it. The factor is exactly 1 at zero damage, so clean flight stays
+    // bit-identical. Stall AoA constants are deliberately untouched this phase.
+    const wingFactor = 1 - 0.5 * ((S.damage.wingL + S.damage.wingR) / 2);
+    CL *= wingFactor;
 
     const q = 0.5 * RHO * speed * speed * SM; // dynamic pressure * S/m
     const lift = q * CL;
-    const drag = q * (CD0 + CL * CL * CDI + flapDrag + gearDrag + sep * 0.9);
+    // Torn wing panels add drag on their side (phase 4); exact +0 while clean.
+    const wingDrag = (S.damage.wingL + S.damage.wingR) * 0.012;
+    const drag = q * (CD0 + CL * CL * CDI + flapDrag + gearDrag + wingDrag + sep * 0.9);
     // fuel burns with throttle; dry = engine quits (glide)
     if (S.throttle > 0.01 && S.fuel > 0) S.fuel = Math.max(0, S.fuel - dt * S.throttle * FUEL_RATE);
-    if (S.fuel <= 0 && !S.warnedFuelOut) { S.warnedFuelOut = true; msg('⛽ FUEL OUT — gliding!'); setTimeout(() => { if (!S.crashed) msg(''); }, 2500); }
+    if (S.fuel <= 0 && !S.warnedFuelOut) { S.warnedFuelOut = true; flashMsg('⛽ FUEL OUT — gliding!'); }
     const engineOut = S.fuel <= 0 || S.propBroken;
-    const thrust = engineOut ? 0 : S.throttle * THRUST_MAX * (S.onGround ? 1 : Math.max(0.5, 1 - speed / 200));
+    // Phase 3: a bent prop still bites air — thrust fades proportionally with nose damage
+    // until the prop breaks outright. Zero damage multiplies by exactly 1, so clean flight
+    // is bit-identical to the pre-gradation behavior.
+    const thrustFactor = S.damage.nose >= 1 ? 0 : (1 - 0.6 * S.damage.nose);
+    const thrust = engineOut ? 0 : S.throttle * THRUST_MAX * thrustFactor * (S.onGround ? 1 : Math.max(0.5, 1 - speed / 200));
     // ground effect: extra lift when close to the surface
     const ghNow = groundHeight(S.pos.x, S.pos.z);
     const hAbove = Math.max(0.1, S.pos.y - ghNow - GEAR);
@@ -326,10 +379,79 @@ export function createFlightSim(doc, fx = {}) {
 
     const obstacle = obstacleCollision(S.pos.x, S.pos.y, S.pos.z);
     if (obstacle && !S.crashed) {
-      S.crashed = true; S.collision = obstacle;
-      S.omega.x -= 1.5 + speed * 0.03;
-      fx.dustPuff?.(S.pos.clone());
-      msg(`💥 COLLISION WITH ${obstacle.name} — press R to reset`);
+      // Resolve each obstacle entry once: a survived graze stays inside the same
+      // tree/hangar for many ticks, and reapplying every tick would shred the prop
+      // in a single pass.
+      if (!S.inObstacle) {
+        S.inObstacle = true;
+        // Phase 4 geometry: project the obstacle offset onto the body right vector.
+        // Far off to one side (|lateral| >= 4 m — inside the 5.3 m wing half-span of the
+        // index.html wing mesh) the wing on that side takes the hit; near or behind the
+        // body axis it stays a nose-first strike as in phase 3.
+        const lateral = (obstacle.x - S.pos.x) * rightV.x + (obstacle.z - S.pos.z) * rightV.z;
+        const sideStrike = Math.abs(lateral) >= 4;
+        const struckWing = lateral > 0 ? 'wingR' : 'wingL'; // obstacle off the right => right wing
+        // Phase 5: project onto fwdV to detect aft strikes (obstacle behind aircraft).
+        const aftOffset = -(obstacle.x - S.pos.x) * fwdV.x - (obstacle.z - S.pos.z) * fwdV.z;
+        const aftStrike = aftOffset >= 3; // obstacle >= 3 m behind center
+        if (speed > 5 && speed < 12) {
+          // Phase 3 graze: a slow strike bends the prop instead of ending the flight.
+          // Stationary or crawling placements (speed <= 5) still crash outright.
+          const prevNose = S.damage.nose;
+          // Severity scales with strike speed. The /25 divisor keeps a single in-band
+          // graze (<= 12 m/s) at <= 0.48: one pass registers prop damage but cannot
+          // shatter it — reaching 1 takes repeated strikes or pre-damage. The 0.8 cap
+          // only matters if this band is ever widened upward.
+          const noseSev = Math.min(0.8, Math.max(0.15, speed / 25));
+          applyImpact('nose', noseSev);
+          fx.spawnSparks?.(S.pos.clone());
+          // A side graze also loads the struck wing at 60% of nose severity.
+          const prevWing = S.damage[struckWing];
+          if (sideStrike) applyImpact(struckWing, noseSev * 0.6);
+          // Phase 5: an aft strike in the graze band loads the tailplane at 60% nose severity.
+          const prevTail = S.damage.tail;
+          if (aftStrike) applyImpact('tail', noseSev * 0.6);
+          if (!S.crashed) { // a both-wings-off crash already announced itself
+            if (prevWing < 1 && S.damage[struckWing] >= 1) {
+              flashMsg(struckWing === 'wingR' ? '💥 RIGHT WING TORN OFF' : '💥 LEFT WING TORN OFF');
+            } else if (prevNose < 1 && S.damage.nose >= 1) {
+              flashMsg('💥 PROP SHATTERED');
+            } else if (aftStrike && prevTail < 1 && S.damage.tail >= 1) {
+              flashMsg('💥 TAILPLANE DESTROYED — elevator weak');
+            } else if (prevNose === 0 && S.damage.nose > 0) {
+              // Deliberate anti-spam: repeat grazes on an already-damaged prop stay
+              // silent — the message fires on first damage or destruction only.
+              flashMsg('🌀 PROP DAMAGED — reduced power');
+            }
+          }
+        } else if (speed >= 12 && speed < 20 && (sideStrike || aftStrike)) {
+          // Phase 4/5 tear-off band: side and aft outcomes are computed INDEPENDENTLY
+          // (mirroring the graze band), so a diagonal strike — obstacle off the wing
+          // AND behind the tail — tears both surfaces and still survives. Head-on
+          // strikes in this band keep crashing as in phase 3 (they fall to the else).
+          // The prop is deliberately untouched here: at this speed the strike energy
+          // goes into tearing the struck surface instead of bending the prop.
+          const prevWing = S.damage[struckWing];
+          const prevTail = S.damage.tail;
+          if (sideStrike) applyImpact(struckWing, 1);
+          if (aftStrike) applyImpact('tail', 1);
+          fx.spawnSparks?.(S.pos.clone());
+          if (!S.crashed) { // message priority: torn wing first, then tailplane
+            if (sideStrike && prevWing < 1 && S.damage[struckWing] >= 1) {
+              flashMsg(struckWing === 'wingR' ? '💥 RIGHT WING TORN OFF' : '💥 LEFT WING TORN OFF');
+            } else if (prevTail < 1 && S.damage.tail >= 1) {
+              flashMsg('💥 TAILPLANE DESTROYED — elevator weak');
+            }
+          }
+        } else {
+          S.crashed = true; S.collision = obstacle;
+          S.omega.x -= 1.5 + speed * 0.03;
+          fx.dustPuff?.(S.pos.clone());
+          msg(`💥 COLLISION WITH ${obstacle.name} — press R to reset`);
+        }
+      }
+    } else if (!obstacle) {
+      S.inObstacle = false;
     }
 
     // Moments. Elevator and aileron scale with dynamic pressure, so full aft at low
@@ -337,19 +459,30 @@ export function createFlightSim(doc, fx = {}) {
     const beta = Math.atan2(-vDir.dot(rightV), Math.max(0.05, vDir.dot(fwdV))); // + = airflow from the right
     const qEff = Math.min(1.5, Math.max(0.12, q / 22));
     const pitchDamp = 2.4 + speed * 0.02;
-    let tOx = pitch * 4.2 * qEff - S.omega.x * pitchDamp;
+    // Phase 5: tail damage reduces elevator authority and biases trim nose-down.
+    const elevatorFactor = 1 - 0.7 * S.damage.tail; // at full damage, only 30% authority
+    const trimBias = AOA_TRIM - 0.15 * S.damage.tail; // full damage requires steady back-stick
+    let tOx = pitch * 4.2 * elevatorFactor * qEff - S.omega.x * pitchDamp;
     // Planted until rotate speed. A held aft stick used to ratchet the nose up early.
     if (onRunway && speed < ROTATE_V && pitch > 0) tOx = -S.omega.x * pitchDamp;
-    if (!onRunway) tOx += (AOA_TRIM - aoa) * 1.6 * qEff;
+    if (!onRunway) tOx += (trimBias - aoa) * 1.6 * qEff;
     if (!onRw && aoa > aoaMax) tOx -= (aoa - aoaMax) * 22 * qEff;
     // rudder: works on the ground via wheel steering (below) and in the air; yaw damping keeps it from over-rotating
     let tOy = -yaw * (onRw ? 0.9 : 0.55) * Math.max(eff, 0.3) - S.omega.y * (onRw ? 2 : 1.2);
     // yaw weathervane: the nose follows the relative wind, which is what coordinates a banked turn
     if (!onRw && speed > 10) tOy += beta * 1.2 * Math.min(1, speed / STALL_V);
+    // A broken tailwheel wanders deterministically during the ground roll (phase 2)
+    if (S.onGround && S.damage.tailwheel >= 1 && Math.hypot(S.vel.x, S.vel.z) > 2) {
+      tOy += Math.sin((S.pos.x + S.pos.z) * 0.06) * 0.25;
+    }
     let tOz = onRw ? 0 : -roll * 2.6 * qEff - S.omega.z * rollDamp;
     // Sideslip rolls the airplane toward wings-level. The sign is the one that
     // damps a bank instead of tightening it into a spiral.
     if (!onRw) tOz -= beta * 0.6 * qEff;
+    // Phase 4: asymmetric wing damage rolls toward the damaged side. Negative tOz
+    // is a right roll in this codebase (see the aileron term above), so a torn
+    // right wing (asym > 0) subtracts. Exact no-op while both wings are clean.
+    if (!onRw) tOz -= (S.damage.wingR - S.damage.wingL) * 0.1 * qEff;
     const sm = 1 - Math.exp(-5 * dt);
     S.omega.x += (tOx - S.omega.x) * sm;
     S.omega.y += (tOy - S.omega.y) * sm;
@@ -382,7 +515,10 @@ export function createFlightSim(doc, fx = {}) {
         const ghBack = groundHeight(S.pos.x - S.vel.x * backT, S.pos.z - S.vel.z * backT);
         const terrainRise = (gh - ghBack) / backT; // m/s the ground is rising under the plane
         const closingVy = impactV - terrainRise; // vertical speed relative to the ground surface
-        const bank = Math.asin(Math.max(-1, Math.min(1, -rightV.y)));
+        // Sign convention NOTE: opposite of the frame.bank published to the HUD
+        // (frame.bank = atan2(rightV.y, upV.y) is negative for a right wing down;
+        // bankTD = asin(-rightV.y) is positive). Right-wing-low => bankTD > 0.
+        const bankTD = Math.asin(Math.max(-1, Math.min(1, -rightV.y)));
         const pitchAngle = Math.asin(Math.max(-1, Math.min(1, fwdV.y)));
         // wheels-up landing: allowed ONLY if extremely gentle AND nearly level
         const wheelsUp = !S.gearDown;
@@ -390,25 +526,76 @@ export function createFlightSim(doc, fx = {}) {
         // a steep dive into the ground crashes regardless of gear — measure the flight-path
         // angle at impact, not just vertical speed (a pulled-out dive still hits hard)
         const flightPathAngle = Math.atan2(-impactV, Math.max(1, impactVxz)); // descent angle of the velocity vector
-        const gentleWheelsUp = wheelsUp && closingVy > -1.0 && Math.abs(bank) < 0.12 && Math.abs(pitchAngle) < 0.15 && speed > 8;
+        const gentleWheelsUp = wheelsUp && closingVy > -1.0 && Math.abs(bankTD) < 0.12 && Math.abs(pitchAngle) < 0.15 && speed > 8;
         // a wheels-up touchdown at speed snaps the prop — that IS the belly landing, even if slightly firm
-        const propSnap = wheelsUp && closingVy > -5 && Math.abs(bank) < 0.35 && Math.abs(pitchAngle) < 0.4 && speed > 8;
+        const propSnap = wheelsUp && closingVy > -5 && Math.abs(bankTD) < 0.35 && Math.abs(pitchAngle) < 0.4 && speed > 8;
         const steepDive = flightPathAngle > 0.5; // >~29 degrees down
-        if (closingVy < -30 || steepDive || (Math.abs(bank) > 0.55 && speed > 12) || fwdV.y < -0.6) {
+        if (closingVy < -30 || steepDive || (Math.abs(bankTD) > 0.55 && speed > 12) || fwdV.y < -0.6) {
           S.crashed = true; S.omega.x -= 1.5 + Math.abs(impactVy) * 0.1; fx.dustPuff?.(S.pos.clone()); msg('💥 CRASHED — press R to reset');
         } else if (wheelsUp && !gentleWheelsUp && !propSnap) {
           S.crashed = true; S.omega.x -= 1.5 + Math.abs(impactVy) * 0.1; fx.dustPuff?.(S.pos.clone()); msg('💥 CRASHED (gear up) — press R to reset');
         } else if (wheelsUp && (gentleWheelsUp || propSnap)) {
-          // perfect belly landing: sparks, prop snaps, no more takeoff
-          S.propBroken = true;
+          // perfect belly landing: sparks, prop snaps, no more takeoff.
+          // Any belly inside the gate is firm enough to snap the prop outright (severity 1).
+          applyImpact('nose', 1);
           fx.spawnSparks?.(S.pos.clone());
-          msg('✨ BELLY LANDING — PROP BROKEN, no more takeoff');
-          setTimeout(() => { if (!S.crashed) msg(''); }, 3000);
-        } else if (impactVy < -4) {
-          msg('Rough landing!'); setTimeout(() => { if (!S.crashed) msg(''); }, 1800);
-          fx.screech?.(); fx.dustPuff?.(S.pos.clone());
+          flashMsg('✨ BELLY LANDING — PROP BROKEN, no more takeoff', 3000);
         } else {
-          fx.screech?.(); fx.dustPuff?.(S.pos.clone()); // normal touchdown feel
+          // Gear-down touchdown: graduated gear damage from the closing rate (phase 2).
+          // Both main legs share the load — gentle below ~2 m/s sink, both legs torn off
+          // at ~6 m/s and beyond. A nose-high contact also loads the tailwheel (tail
+          // strike), breaking it outright past ~0.5 rad of over-rotation.
+          const sink = -closingVy; // positive descent rate, m/s
+          const prevGearL = S.damage.gearL, prevGearR = S.damage.gearR, prevTailwheel = S.damage.tailwheel;
+          const gearSeverity = sinkSeverity(sink);
+          // Bank-weighted leg loading: a banked touchdown shifts load between the legs so
+          // they can diverge — a single torn leg, the singular 'MAIN GEAR TORN OFF'
+          // message, and the asymmetric rollout pull all become reachable in production.
+          // The |bankTD| gate keeps level touchdowns bit-identical (weights exactly 1);
+          // bankLoad saturates at the 0.55 rad crash-bank threshold, so weights span
+          // [0.5, 1]. The low-wing side's leg takes the first, harder hit at full load;
+          // the high-side leg lands lighter.
+          const bankLoad = Math.abs(bankTD) > 0.1 ? Math.max(-1, Math.min(1, bankTD / 0.55)) : 0;
+          const wR = 1 - 0.5 * Math.max(0, -bankLoad);
+          const wL = 1 - 0.5 * Math.max(0, bankLoad);
+          if (gearSeverity > 0) { applyImpact('gearL', gearSeverity * wL); applyImpact('gearR', gearSeverity * wR); }
+          const tailwheelSeverity = pitchAngle > 0.25 && sink > 1 ? Math.min(1, (pitchAngle - 0.25) / 0.25) : 0;
+          if (tailwheelSeverity > 0) applyImpact('tailwheel', tailwheelSeverity);
+          // Phase 5: nose-low touchdown with significant sink damages the horizontal
+          // stabilizer (tail). This is distinct from tailwheel damage — that's the ground
+          // wheel; this is the aerial surface. Nose below horizon (pitchAngle < -0.1) and
+          // sink > 2 m/s loads the tailplane on impact.
+          const prevTail = S.damage.tail;
+          const tailSeverity = pitchAngle < -0.1 && sink > 2 ? sinkSeverity(sink) : 0;
+          if (tailSeverity > 0) applyImpact('tail', tailSeverity);
+          const legTorn = (prevGearL < 1 && S.damage.gearL >= 1) || (prevGearR < 1 && S.damage.gearR >= 1);
+          const bothGone = S.damage.gearL >= 1 && S.damage.gearR >= 1;
+          const tailwheelBroken = prevTailwheel < 1 && S.damage.tailwheel >= 1;
+          const tailplaneDestroyed = prevTail < 1 && S.damage.tail >= 1;
+          if (legTorn) {
+            flashMsg(bothGone ? '💥 BOTH MAIN GEAR GONE' : '💥 MAIN GEAR TORN OFF');
+            fx.screech?.(); fx.dustPuff?.(S.pos.clone());
+          } else if (tailplaneDestroyed) {
+            flashMsg('💥 TAILPLANE DESTROYED — elevator weak');
+            fx.screech?.(); fx.dustPuff?.(S.pos.clone());
+          } else if (tailwheelBroken) {
+            flashMsg('💥 TAILWHEEL BROKEN');
+            fx.screech?.(); fx.dustPuff?.(S.pos.clone());
+          } else if (tailSeverity > 0 || tailwheelSeverity > 0) {
+            flashMsg('Tail strike', 1800);
+            fx.screech?.(); fx.dustPuff?.(S.pos.clone());
+          } else if (gearSeverity > 0) {
+            flashMsg('Firm landing', 1800);
+            fx.screech?.(); fx.dustPuff?.(S.pos.clone());
+          } else {
+            fx.screech?.(); fx.dustPuff?.(S.pos.clone()); // normal touchdown feel
+          }
+          // Phase 4 wing-first landing: a hard bank loads the low wing on the same
+          // graduated sink curve as the gear. Applied after the touchdown messages so
+          // a both-wings-off crash (set inside applyImpact) wins over gear feel.
+          if (Math.abs(bankTD) > 0.35 && sink > 2) {
+            applyImpact(bankTD > 0 ? 'wingR' : 'wingL', sinkSeverity(sink));
+          }
         }
       }
     } else if (S.pos.y > gh + contactClearance + 0.5) {
@@ -436,6 +623,9 @@ export function createFlightSim(doc, fx = {}) {
       // Pavement rolling resistance, plus a mild grass penalty. Not a speed kill.
       let rollAcc = (keys.Space ? 0.6 : 0.03) * 9.81;
       if (!onRunway) rollAcc += 0.08 * 9.81;
+      const legLD = S.damage.gearL >= 1, legRD = S.damage.gearR >= 1;
+      const deadLegs = (legLD ? 1 : 0) + (legRD ? 1 : 0);
+      if (deadLegs > 0) rollAcc += deadLegs * 0.1 * 9.81; // torn-off legs drag struts and skin
       const vxz = Math.hypot(S.vel.x, S.vel.z);
       if (vxz > 1e-4) {
         const decel = Math.min(rollAcc, vxz / Math.max(dt, 1e-4));
@@ -457,9 +647,21 @@ export function createFlightSim(doc, fx = {}) {
         S.vel.applyQuaternion(qy);
         axes();
       }
+      // Asymmetric ground handling (phase 2): a torn-off main leg drags and pulls the
+      // ground track toward the dead side, same steering rotation as the rudder above.
+      // Exact no-op while both legs are healthy, so clean gear handling is unchanged.
+      if ((legLD || legRD) && S.vel.lengthSq() > 0.04) {
+        const vxzPull = Math.hypot(S.vel.x, S.vel.z);
+        const pull = (legRD ? 1 : 0) - (legLD ? 1 : 0); // + = right leg dead, pulls right
+        const steerPull = -pull * dt * Math.min(0.8, 8 / Math.max(5, vxzPull)) * 0.6;
+        const qy = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), steerPull);
+        S.quat.multiply(qy).normalize();
+        S.vel.applyQuaternion(qy);
+        axes();
+      }
       // Gear up while already on the ground is the same as a belly landing.
       if (!S.gearDown && !S.propBroken && !S.crashed) {
-        S.propBroken = true;
+        applyImpact('nose', 1);
         fx.spawnSparks?.(S.pos.clone());
         msg('⚙ GEAR UP ON THE GROUND — PROP BROKEN');
       }
@@ -508,5 +710,5 @@ export function createFlightSim(doc, fx = {}) {
   }
 
   reset();
-  return { S, keys, WIND, reset, step, windAt, groundHeight, terrainHeight, patternCallout };
+  return { S, keys, WIND, reset, step, windAt, groundHeight, terrainHeight, patternCallout, applyImpact };
 }

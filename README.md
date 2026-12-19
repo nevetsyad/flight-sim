@@ -19,6 +19,10 @@ Takeoff: hold throttle, then hold **S/↓** to rotate near 75 kt. Throttle alone
 
 Cruise is about 145 kt. Stall is about 50 kt clean / 42 kt with landing flaps. The two crossing runways have edge lights and PAPI; the HUD calls downwind, base, and final.
 
+## Damage model
+
+Damage is per-part: prop/nose, both wings, tailplane, main gear legs, and the tailwheel each accumulate independently. Torn gear pulls the rollout toward the dead side; a dead wing rolls you toward it and costs lift; a destroyed tail cripples pitch authority. Of all damage effects, only both wings off ends the flight outright — a broken prop fades thrust, torn gear drags the rollout, and everything else degrades performance rather than ending it. The HUD's DAMAGE panel shows each part green→yellow→orange→red with a percentage (✕ when destroyed); the GEAR cell reports the worse leg. R repairs every part.
+
 ## Tests
 
 Run the headless physics/control regression suite with Node.js:

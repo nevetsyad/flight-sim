@@ -10,6 +10,9 @@
   .panel{position:fixed;background:rgba(0,10,4,.55);border:1px solid rgba(0,255,140,.35);color:#7dffb8;padding:10px 14px;border-radius:8px;font-size:15px;line-height:1.5;text-shadow:0 0 6px rgba(0,255,140,.5);pointer-events:none;user-select:none}
   #hudL{left:14px;top:14px;min-width:150px}
   #hudR{right:14px;top:14px;text-align:right;min-width:160px}
+  #hudDmg{left:14px;bottom:20px}
+  .dmgRow{display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .dmgCell{width:48px;height:13px;border-radius:3px;background:#7dffb8;color:#06281a;font-size:10px;font-weight:bold;text-align:center;line-height:13px}
   #warn{left:50%;top:16%;transform:translateX(-50%);font-size:26px;font-weight:bold;color:#ff5555;border-color:rgba(255,80,80,.6);display:none;text-shadow:0 0 10px rgba(255,60,60,.8)}
   #msg{left:50%;top:40%;transform:translateX(-50%);font-size:22px;display:none;text-align:center}
   #help{left:50%;top:50%;transform:translate(-50%,-50%);font-size:14px;max-width:430px}
@@ -53,6 +56,15 @@
   <div class="lbl">GEAR</div><div id="hGear">DOWN</div>
   <div class="lbl">PATTERN</div><div id="hPattern">ON GROUND</div>
 </div>
+<div class="panel" id="hudDmg">
+  <div class="lbl">DAMAGE</div>
+  <div class="dmgRow"><span class="lbl">PROP</span><span class="dmgCell" id="dmgProp"></span></div>
+  <div class="dmgRow"><span class="lbl">L WING</span><span class="dmgCell" id="dmgWingL"></span></div>
+  <div class="dmgRow"><span class="lbl">R WING</span><span class="dmgCell" id="dmgWingR"></span></div>
+  <div class="dmgRow"><span class="lbl">TAIL</span><span class="dmgCell" id="dmgTail"></span></div>
+  <div class="dmgRow"><span class="lbl">GEAR</span><span class="dmgCell" id="dmgGear"></span></div>
+  <div class="dmgRow"><span class="lbl">TW</span><span class="dmgCell" id="dmgTw"></span></div>
+</div>
 <div class="panel" id="warn">STALL</div>
 <div class="panel" id="msg"></div>
 <div id="flightInstruments" aria-label="Flight instruments">
@@ -79,6 +91,7 @@
   Two crossing runways have edge lights and PAPI; follow the HUD's downwind, base, and final callouts.<br>
   Watch the wind — it affects takeoff and landing. Fuel burns with throttle; when dry, you're gliding.<br>
   Gear down = more drag but needed for normal landings. Wheels-up landing? Only if it's *perfectly* gentle.<br>
+  Damage is per-part: torn gear pulls the rollout, a dead wing rolls you toward it, a destroyed tail cripples pitch authority.<br>
   Have fun! 💻
 </div>
 <div id="thrWrap"><div id="thrBar"></div></div>
@@ -242,6 +255,7 @@ const papiLamps=[];
 // ---------------- aircraft model (nose points down -Z) ----------------
 const plane=new THREE.Group();
 const gearMeshes=[]; // tracked for retract animation
+const dmgParts={}; // phase 6: mesh refs whose look is driven by S.damage (wings, tailplane)
 {
   const white=new THREE.MeshLambertMaterial({color:0xf2f2f0});
   const red=new THREE.MeshLambertMaterial({color:0xc8342c});
@@ -251,34 +265,58 @@ const gearMeshes=[]; // tracked for retract animation
   fuse.rotation.x=Math.PI/2;plane.add(fuse);
   const cowl=new THREE.Mesh(new THREE.CylinderGeometry(.43,.43,.9,12),red);
   cowl.rotation.x=Math.PI/2;cowl.position.z=-2.9;plane.add(cowl);
-  const wing=new THREE.Mesh(new THREE.BoxGeometry(10.6,.16,1.9),red);
-  wing.position.set(0,.42,-.35);plane.add(wing);
-  const stab=new THREE.Mesh(new THREE.BoxGeometry(3.8,.13,1.25),white);
-  stab.position.set(0,.25,2.55);plane.add(stab);
+  // Split the wing into halves so a torn-off side can vanish on its own; separate
+  // materials keep the damage tint off the cowl and fin that share `red`.
+  const wingMatL=red.clone(),wingMatR=red.clone();
+  // Geometry is offset so each mesh origin sits at the wing ROOT: droop hinges there
+  // instead of mid-span (a center pivot would lift the root edge off the fuselage).
+  const wingL=new THREE.Mesh(new THREE.BoxGeometry(5.3,.16,1.9).translate(-2.65,0,0),wingMatL);
+  wingL.position.set(0,.42,-.35);plane.add(wingL);
+  const wingR=new THREE.Mesh(new THREE.BoxGeometry(5.3,.16,1.9).translate(2.65,0,0),wingMatR);
+  wingR.position.set(0,.42,-.35);plane.add(wingR);
+  dmgParts.wingL={mesh:wingL,mat:wingMatL};dmgParts.wingR={mesh:wingR,mat:wingMatR};
+  const stabMat=white.clone(); // own material so tail tinting stays on the stabilizer
+  // Root-hinged like the wings: geometry offset so droop pivots at the fuselage joint.
+  const stab=new THREE.Mesh(new THREE.BoxGeometry(3.8,.13,1.25).translate(0,0,.625),stabMat);
+  stab.position.set(0,.25,1.925);plane.add(stab);
+  dmgParts.tail={mesh:stab,mat:stabMat};
   const fin=new THREE.Mesh(new THREE.BoxGeometry(.13,1.25,1.0),red);
   fin.position.set(0,.85,2.6);plane.add(fin);
   const canopy=new THREE.Mesh(new THREE.SphereGeometry(.42,12,10),glass);
   canopy.scale.set(1,.75,1.6);canopy.position.set(0,.72,-.9);plane.add(canopy);
   const wheelG=new THREE.CylinderGeometry(.3,.3,.18,10);
   for(const sx of[-1.25,1.25]){
+    const side=sx<0?'L':'R'; // phase 6: legs are tagged so per-leg damage can lean/hide them
     const w=new THREE.Mesh(wheelG,dark);w.rotation.z=Math.PI/2;w.position.set(sx,-.95,-.2);plane.add(w);
     const strut=new THREE.Mesh(new THREE.BoxGeometry(.08,.75,.08),dark);strut.position.set(sx,-.6,-.2);plane.add(strut);
-    gearMeshes.push({mesh:w,baseY:-.95},{mesh:strut,baseY:-.6});
+    gearMeshes.push({mesh:w,baseY:-.95,baseX:sx,side,rotZ:Math.PI/2},
+                    {mesh:strut,baseY:-.6,baseX:sx,side,rotZ:0});
   }
   const tw=new THREE.Mesh(wheelG,dark);tw.rotation.z=Math.PI/2;tw.scale.setScalar(.7);tw.position.set(0,-.8,2.3);plane.add(tw);
-  gearMeshes.push({mesh:tw,baseY:-.8});
+  gearMeshes.push({mesh:tw,baseY:-.8,baseX:0,side:'TW',rotZ:Math.PI/2});
 }
 const prop=new THREE.Group();
+const propBlades=[];let bladeMat=null; // phase 6: refs for the nose-damage bend/tint
 {
-  const bladeMat=new THREE.MeshLambertMaterial({color:0x1c1e22});
+  bladeMat=new THREE.MeshLambertMaterial({color:0x1c1e22});
   const b1=new THREE.Mesh(new THREE.BoxGeometry(.14,2.5,.06),bladeMat);
   const b2=b1.clone();b2.rotation.z=Math.PI/2;
-  prop.add(b1,b2);
+  prop.add(b1,b2);propBlades.push(b1,b2);
   const spinner=new THREE.Mesh(new THREE.ConeGeometry(.2,.5,10),new THREE.MeshLambertMaterial({color:0xc8342c}));
   spinner.rotation.x=-Math.PI/2;spinner.position.z=-.25;prop.add(spinner);
   prop.position.z=-3.45;plane.add(prop);
 }
 scene.add(plane);
+
+// Phase 6 damage-visual constants: declared before createFlightSim because its boot
+// reset() fires fx.onReset -> restoreDamageVisuals, which reads these.
+const DMG_BASE={wingL:new THREE.Color(0xc8342c),wingR:new THREE.Color(0xc8342c),tail:new THREE.Color(0xf2f2f0),prop:new THREE.Color(0x1c1e22)};
+const DMG_GRIME=new THREE.Color(0x3a3630);
+const propBladeBase=propBlades.map(b=>b.rotation.z);
+const smokePool=[];let smokeTimer=0;
+// Effect pools declared up-front: the boot reset fires fx.onReset -> restoreDamageVisuals,
+// whose clearFxPools reads these (TDZ hazard — same reason DMG_BASE lives up here).
+const dustPool=[],sparkPool=[];let debrisBlades=[];
 
 // ---------------- sim (shared with tests) + presentation ----------------
 function msg(t){const el=$('msg');el.textContent=t;el.style.display=t?'block':'none';}
@@ -313,7 +351,7 @@ function updatePapis(){
   }
 }
 const fx={
-  onReset(){prop.visible=true;},
+  onReset(){restoreDamageVisuals();}, // R repairs the airframe: prop, wings, tailplane, gear, smoke
   dustPuff: pos=>dustPuff(pos),
   spawnSparks: pos=>spawnSparks(pos),
   screech: ()=>screech(),
@@ -326,16 +364,23 @@ const fx={
   },
   presentCrashed(dt){
     plane.position.copy(S.pos);plane.quaternion.copy(S.quat);
-    updateDust(dt);updateSparks(dt);
+    updateDamageVisuals(dt);
+    updateDust(dt);updateSparks(dt);updateSmoke(dt);
   },
   present({dt,speed,engineOut,fwd,up}){
     for(const w of gearMeshes){
       const ext=S.gearAnim;
+      // phase 6: per-leg damage — a torn-off leg/wheel vanishes, a battered one leans outward
+      const dmg=w.side==='TW'?S.damage.tailwheel:w.side==='L'?S.damage.gearL:S.damage.gearR;
+      const out=w.side==='L'?-1:w.side==='R'?1:0; // outward direction for this leg
       w.mesh.position.y=w.baseY+(1-ext)*0.5; // retract: wheels + struts tuck UP under the wing (no more sink-then-vanish)
-      w.mesh.visible = ext > 0.01;
+      w.mesh.position.x=w.baseX+out*dmg*0.25;
+      w.mesh.rotation.z=w.rotZ+out*dmg*0.3;
+      w.mesh.visible=ext>0.01&&dmg<1;
     }
-    if(!S.propBroken)prop.rotation.z+=(6+S.throttle*55+speed*.15)*dt;
+    if(!S.propBroken)prop.rotation.z+=(6+S.throttle*55+speed*.15)*Math.max(0,1-0.6*S.damage.nose)*dt; // a bent prop spins slower until it stops outright
     plane.position.copy(S.pos);plane.quaternion.copy(S.quat);
+    updateDamageVisuals(dt);
     updatePapis();
     // engine sound reflects fuel state + broken prop
     if(actx&&again){
@@ -344,7 +389,7 @@ const fx={
       const g=(S.muted||S.crashed||engineOut)?0:0.035+S.throttle*0.075+(S.onGround?0.02:0);
       again.gain.value+=(g-again.gain.value)*Math.min(1,dt*8);
     }
-    updateDust(dt);updateSparks(dt);
+    updateDust(dt);updateSparks(dt);updateSmoke(dt);
     if(S.cam===0){
       const target=new THREE.Vector3(0,3.4,12.5).applyQuaternion(S.quat).add(S.pos);
       camera.position.lerp(target,1-Math.exp(-14*dt)); // tight follow: no 3-10m lag behind the plane
@@ -359,6 +404,7 @@ const fx={
 };
 const sim=createFlightSim(document, fx);
 const {S, keys, reset, step}=sim;
+window.__flight=sim; // debug hook: manual browser verification can poke S.damage from the console
 snapCam();
 
 // ---------------- input ----------------
@@ -413,7 +459,6 @@ function screech(){
     src.connect(bp);bp.connect(g);g.connect(actx.destination);src.start();
   }catch(e){}
 }
-const dustPool=[];
 function dustPuff(pos){
   for(let i=0;i<14;i++){
     const s=new THREE.Sprite(new THREE.SpriteMaterial({color:0xb9a87e,transparent:true,opacity:.55,depthWrite:false}));
@@ -431,7 +476,6 @@ function updateDust(dt){
   }
 }
 // ---------------- wheels-up sparks + broken prop ----------------
-const sparkPool=[];let debrisBlades=[];
 function spawnSparks(pos){
   for(let i=0;i<60;i++){
     const s=new THREE.Sprite(new THREE.SpriteMaterial({color:0xffcc55,transparent:true,opacity:1,depthWrite:false}));
@@ -439,17 +483,17 @@ function spawnSparks(pos){
     s.scale.setScalar(0.25+Math.random()*0.3);
     scene.add(s);sparkPool.push({s,v:new THREE.Vector3((Math.random()-.5)*8,2+Math.random()*6,(Math.random()-.5)*8),life:1});
   }
-  // propeller visually breaks: blades snap off and tumble away
-  const bladeMat=new THREE.MeshLambertMaterial({color:0x1c1e22});
+  // propeller visually breaks: blades snap off and tumble away (each debris blade owns
+  // its material so the expiry dispose below never double-disposes a shared one)
   for(let i=0;i<2;i++){
-    const b=new THREE.Mesh(new THREE.BoxGeometry(.14,2.5,.06),bladeMat);
+    const b=new THREE.Mesh(new THREE.BoxGeometry(.14,2.5,.06),new THREE.MeshLambertMaterial({color:0x1c1e22}));
     b.position.copy(plane.localToWorld(new THREE.Vector3(0,i===0?1.25:-1.25,-3.45)));
     b.quaternion.copy(plane.quaternion);
     scene.add(b);
     debrisBlades.push({m:b,v:new THREE.Vector3((Math.random()-.5)*6,4+Math.random()*4,(Math.random()-.5)*6),
       rv:new THREE.Vector3(Math.random()*8,Math.random()*8,Math.random()*8),life:2.5});
   }
-  prop.visible=false; // spinner stays on the cowl, blades gone
+  prop.visible=false; // whole prop group (blades + spinner) vanishes; debris blades tumble away
 }
 function updateSparks(dt){
   for(let i=sparkPool.length-1;i>=0;i--){
@@ -464,6 +508,88 @@ function updateSparks(dt){
     d.m.position.addScaledVector(d.v,dt);d.v.y-=9.8*dt;
     d.m.rotation.x+=d.rv.x*dt;d.m.rotation.y+=d.rv.y*dt;d.m.rotation.z+=d.rv.z*dt;
   }
+}
+// ---------------- per-part damage visuals + smoke (phase 6) ----------------
+// Every mesh state below is recomputed from S.damage each frame, so reset (which
+// zeroes damage) restores cleanly; restoreDamageVisuals runs from fx.onReset.
+function restoreDamageVisuals(){ // R repairs the airframe: every damage-driven mesh state returns to pristine
+  prop.visible=true;
+  propBlades.forEach((b,i)=>{b.rotation.z=propBladeBase[i];});
+  bladeMat.color.copy(DMG_BASE.prop);
+  for(const key of['wingL','wingR']){const p=dmgParts[key];p.mesh.visible=true;p.mesh.rotation.z=0;p.mat.color.copy(DMG_BASE[key]);}
+  const t=dmgParts.tail;t.mesh.visible=true;t.mesh.rotation.x=0;t.mat.color.copy(DMG_BASE.tail);
+  for(const w of gearMeshes){w.mesh.position.x=w.baseX;w.mesh.rotation.z=w.rotZ;w.mesh.visible=true;}
+  clearFxPools(); // smoke, dust, sparks and blade debris die with the wreck they came from
+}
+function updateDamageVisuals(dt){
+  const d=S.damage;
+  // prop: blades bend askew and darken with nose damage; the spin slowdown lives in present()
+  propBlades[0].rotation.z=propBladeBase[0]+d.nose*0.3;
+  propBlades[1].rotation.z=propBladeBase[1]+d.nose*0.18;
+  bladeMat.color.copy(DMG_BASE.prop).lerp(DMG_GRIME,d.nose*0.8);
+  prop.visible=!S.propBroken; // full damage: blades gone (debris tumbles away via spawnSparks)
+  // wings: tint toward grime and droop the tip side; a torn-off wing vanishes
+  for(const[key,side]of[['wingL',1],['wingR',-1]]){
+    const p=dmgParts[key],dmg=d[key];
+    p.mesh.visible=dmg<1;
+    p.mat.color.copy(DMG_BASE[key]).lerp(DMG_GRIME,dmg*0.75);
+    p.mesh.rotation.z=side*dmg*0.25; // +z rotation lifts the +x side, so the right wing droops negative
+  }
+  // tailplane: trailing edge pitches down and tints; destroyed = gone
+  const t=dmgParts.tail,td=d.tail;
+  t.mesh.visible=td<1;
+  t.mat.color.copy(DMG_BASE.tail).lerp(DMG_GRIME,td*0.75);
+  t.mesh.rotation.x=td*0.3;
+  emitDamageSmoke(dt);
+}
+// Smoke: same pooled-sprite pattern as dust/sparks — one shared puff cycle every ~0.4 s
+// (all damaged sources emit together) and a hard cap of 48 concurrent particles.
+function clearSmoke(){for(const p of smokePool){scene.remove(p.s);p.s.material.dispose();}smokePool.length=0;smokeTimer=0;}
+function clearFxPools(){ // R wipes every transient effect pool so the repaired plane is truly clean
+  clearSmoke();
+  for(const p of dustPool){scene.remove(p.s);p.s.material.dispose();}dustPool.length=0;
+  for(const p of sparkPool){scene.remove(p.s);p.s.material.dispose();}sparkPool.length=0;
+  for(const b of debrisBlades){scene.remove(b.m);b.m.geometry.dispose();b.m.material.dispose();}debrisBlades.length=0;
+}
+function emitDamageSmoke(dt){
+  smokeTimer+=dt;
+  if(smokeTimer<0.4)return;
+  smokeTimer=0;
+  const sources=[];
+  if(S.damage.nose>0.3)sources.push([0,0,-2.9]); // smoking cowl/nose
+  if(S.damage.wingL>=1)sources.push([-1.2,.42,-.35]); // torn left wing root
+  if(S.damage.wingR>=1)sources.push([1.2,.42,-.35]); // torn right wing root
+  for(const[ox,oy,oz]of sources){
+    if(smokePool.length>=48)break; // hard cap: stay inside the fx particle budget
+    const pos=S.pos.clone().add(new THREE.Vector3(ox,oy,oz).applyQuaternion(S.quat));
+    const s=new THREE.Sprite(new THREE.SpriteMaterial({color:0x2e2b28,transparent:true,opacity:.45,depthWrite:false}));
+    s.position.copy(pos).add(new THREE.Vector3((Math.random()-.5)*.6,(Math.random()-.5)*.4,(Math.random()-.5)*.6));
+    s.scale.setScalar(.9+Math.random()*.8);
+    scene.add(s);smokePool.push({s,v:new THREE.Vector3((Math.random()-.5)*.6,.9+Math.random()*.8,(Math.random()-.5)*.6),life:1});
+  }
+}
+function updateSmoke(dt){
+  for(let i=smokePool.length-1;i>=0;i--){
+    const p=smokePool[i];p.life-=dt*.8;
+    if(p.life<=0){scene.remove(p.s);p.s.material.dispose();smokePool.splice(i,1);continue;}
+    p.s.position.addScaledVector(p.v,dt);
+    p.s.scale.multiplyScalar(1+dt*.5); // the plume widens as it rises
+    p.s.material.opacity=.45*p.life;
+  }
+}
+// ---------------- damage HUD (phase 6) ----------------
+// Refreshed once per frame from the render loop reading S.damage directly — sim.js's
+// publish path stays untouched, and the panel works in flying AND crashed states.
+const dmgHudEls={},dmgHudLast={}; // cached lookups + last values: no per-frame DOM churn when nothing changed
+function updateDamageHud(){
+  const d=S.damage;
+  const cell=(key,id,v)=>{const el=dmgHudEls[key]||(dmgHudEls[key]=$(id));if(!el)return;
+    if(dmgHudLast[key]===v)return;dmgHudLast[key]=v;
+    el.style.background=v>=1?'#ff5555':v>0.5?'#ff9944':v>0?'#ffcc55':'#7dffb8';
+    el.textContent=v>=1?'✕':v>0?Math.round(v*100)+'%':'';};
+  cell('prop','dmgProp',d.nose);cell('wingL','dmgWingL',d.wingL);cell('wingR','dmgWingR',d.wingR);
+  cell('tail','dmgTail',d.tail);cell('gear','dmgGear',Math.max(d.gearL,d.gearR)); // GEAR cell shows the worse leg
+  cell('tw','dmgTw',d.tailwheel);
 }
 // ---------------- engine audio ----------------
 let actx=null,osc=null,osc2=null,again=null;
@@ -486,6 +612,7 @@ function loop(now){
   requestAnimationFrame(loop);
   const dt=Math.min(0.05,(now-last)/1000);last=now;
   step(dt,externalStick());
+  updateDamageHud(); // phase 6: the damage panel refreshes once per frame from S.damage
   renderer.render(scene,camera);
 }
 requestAnimationFrame(loop);
